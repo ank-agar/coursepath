@@ -25,7 +25,15 @@ const SIDEBAR_MOBILE_QUERY = "(max-width: 820px)";
 let desiredSidebarWidth = SIDEBAR_DEFAULT_WIDTH;
 
 function sidebarWidthLimit() {
-  return Math.max(SIDEBAR_MIN_WIDTH, Math.min(SIDEBAR_MAX_WIDTH, Math.floor(window.innerWidth * .45)));
+  const minimumMainWidth = 560;
+  return Math.max(
+    SIDEBAR_MIN_WIDTH,
+    Math.min(
+      SIDEBAR_MAX_WIDTH,
+      Math.floor(window.innerWidth * .45),
+      Math.floor(window.innerWidth - minimumMainWidth),
+    ),
+  );
 }
 
 function clampSidebarWidth(width) {
@@ -785,6 +793,7 @@ function renderThread(chatThread) {
 
 function render() {
   if (!state.data) { main.innerHTML = `<div class="loading">Loading your learning map…</div>`; return; }
+  main.dataset.layout = state.view.type === "paper" ? "paper" : "standard";
   renderSidebar();
   document.querySelectorAll("[data-view='home']").forEach((button) => button.classList.toggle("active", state.view.type === "home"));
   if (state.view.type === "course") {
@@ -800,6 +809,7 @@ function render() {
     if (chatThread) return renderThread(chatThread);
   }
   state.view = { type: "home", id: null };
+  main.dataset.layout = "standard";
   renderHome();
 }
 
