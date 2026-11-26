@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#08101f" />
+    <title>Coursepath</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <button class="brand" data-view="home" aria-label="Coursepath home">
+          <strong>Coursepath</strong>
+        </button>
+        <div class="topbar-actions">
+          <span class="sync-indicator"><i></i><span id="syncLabel">Saved locally</span></span>
+          <button class="theme-toggle" id="themeToggle" type="button" aria-label="Switch to dark mode" title="Switch to dark mode">
+            <span class="theme-icon theme-icon-sun" aria-hidden="true">☀︎</span>
+            <span class="theme-icon theme-icon-moon" aria-hidden="true">☾</span>
+          </button>
+          <button class="button ghost" id="accountsButton">Accounts</button>
+          <button class="button ghost" id="importPaperButton">Add paper</button>
+          <button class="button primary" id="importCourseButton">Import course</button>
+        </div>
+      </header>
+
+      <aside class="sidebar">
+        <nav>
+          <button class="nav-item active" data-view="home"><span>Overview</span><b id="courseCount">0</b></button>
+          <p class="nav-heading">Courses</p>
+          <div id="courseNav"></div>
+          <p class="nav-heading">Research papers</p>
+          <div id="paperNav"></div>
+          <p class="nav-heading">Chats</p>
+          <input class="sidebar-search" id="threadSearch" type="search" placeholder="Search chats" aria-label="Search chats" />
+          <div id="threadNav"></div>
+          <details class="archived-chats" id="archivedChats" hidden>
+            <summary>Archived <span id="archivedCount">0</span></summary>
+            <div id="archivedThreadNav"></div>
+          </details>
+        </nav>
+        <p class="sidebar-note">Progress stays local with a daily state snapshot.</p>
+      </aside>
+
+      <div
+        class="sidebar-resizer"
+        id="sidebarResizer"
+        role="separator"
+        aria-label="Resize course sidebar"
+        aria-orientation="vertical"
+        aria-valuemin="190"
+        aria-valuemax="420"
+        aria-valuenow="230"
+        tabindex="0"
+        title="Drag to resize. Double-click to reset."
+      ></div>
+
+      <main class="main" id="mainContent" aria-live="polite"></main>
+    </div>
+
+    <dialog id="courseDialog">
+      <form id="courseForm" class="dialog-card">
+        <div class="dialog-heading">
+          <div><h2>Import a course reader</h2></div>
+          <button class="icon-button" type="button" data-close-dialog="courseDialog" aria-label="Close">×</button>
+        </div>
+        <label>Course code<input id="courseCode" placeholder="CS229" required /></label>
+        <label>Course name<input id="courseName" placeholder="Machine Learning" required /></label>
+        <label>Course reader PDF<input id="courseFile" type="file" accept="application/pdf,.pdf" required /></label>
+        <label>Initial segment size<select id="chunkSize"><option value="5">5 pages</option><option value="10" selected>10 pages</option><option value="15">15 pages</option><option value="20">20 pages</option></select></label>
+        <p class="form-note">Coursepath extracts page-addressable text locally and uses the reader’s table of contents when it can find one.</p>
+        <div class="dialog-actions"><button class="button ghost" type="button" data-close-dialog="courseDialog">Cancel</button><button class="button primary" type="submit">Import reader</button></div>
+        <p class="form-status" id="courseFormStatus"></p>
+      </form>
+    </dialog>
+
+    <dialog id="paperDialog">
+      <form id="paperForm" class="dialog-card">
+        <div class="dialog-heading">
+          <div><h2>Map a paper to your courses</h2></div>
+          <button class="icon-button" type="button" data-close-dialog="paperDialog" aria-label="Close">×</button>
+        </div>
+        <label>Paper title <span class="optional">optional</span><input id="paperTitle" placeholder="Read from the PDF when available" /></label>
+        <label>Research paper PDF<input id="paperFile" type="file" accept="application/pdf,.pdf" required /></label>
+        <p class="form-note">The import creates a compact Codex handoff. The analysis chat will search your indexed course pages and write the plan back here.</p>
+        <div class="dialog-actions"><button class="button ghost" type="button" data-close-dialog="paperDialog">Cancel</button><button class="button primary" type="submit">Import and prepare</button></div>
+        <p class="form-status" id="paperFormStatus"></p>
+      </form>
+    </dialog>
+
+    <dialog id="handoffDialog">
+      <div class="dialog-card handoff-card">
+        <div class="dialog-heading">
+          <div><h2 id="handoffTitle">Study chat ready</h2><p>Choose how you want this lesson taught, then start it.</p></div>
+          <button class="icon-button" id="closeHandoff" aria-label="Close">×</button>
+        </div>
+        <section class="teaching-style-card">
+          <div class="style-toolbar">
+            <label for="launchStylePreset">Teaching style</label>
+            <select id="launchStylePreset" aria-label="Teaching style preset"></select>
+          </div>
+          <div class="style-chips" id="launchStyleChips"></div>
+          <p class="style-note">These buttons edit the prompt below. You can type in it too.</p>
+        </section>
+        <label class="prompt-preview-label" for="launchPromptPreview">Prompt that will be sent</label>
+        <textarea class="prompt-preview" id="launchPromptPreview" rows="13" spellcheck="true"></textarea>
+        <textarea id="handoffPrompt" hidden readonly></textarea>
+        <div class="provider-actions">
+          <button class="button provider-button" id="startChatGPT"><span class="provider-mark">◎</span>Start with ChatGPT</button>
+          <button class="button provider-button" id="startClaude"><span class="provider-mark">A</span>Start with Claude</button>
+        </div>
+        <div class="dialog-actions"><button class="button ghost" id="closeHandoffSecondary">Done</button><button class="button ghost" id="copyHandoff">Copy handoff</button></div>
+      </div>
+    </dialog>
+
+    <dialog id="accountsDialog">
+      <div class="dialog-card accounts-card">
+        <div class="dialog-heading">
+          <div><h2>Model accounts</h2><p>Coursepath uses the official local apps. No API keys.</p></div>
+          <button class="icon-button" type="button" data-close-dialog="accountsDialog" aria-label="Close">×</button>
+        </div>
+        <div class="account-list" id="accountList"></div>
+        <p class="form-note">ChatGPT usage follows your Codex plan limits. Claude usage follows your Claude Code account.</p>
+        <div class="dialog-actions"><button class="button ghost" type="button" data-close-dialog="accountsDialog">Done</button></div>
+      </div>
+    </dialog>
+
+    <div class="toast" id="toast" role="status"></div>
+    <script src="/static/app.js"></script>
+  </body>
+</html>

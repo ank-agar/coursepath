@@ -1,0 +1,23 @@
+{
+  "paper_summary": "One or two sentences about what the paper assumes and contributes.",
+  "recommendations": [
+    {
+      "course_id": "cs229",
+      "section_id": "cs229-0001",
+      "start_page": 12,
+      "end_page": 19,
+      "priority": "required",
+      "reason": "Why this material is needed for the paper.",
+      "concepts": ["maximum likelihood", "gradient descent"],
+      "confidence": 0.9,
+      "study_order": 1,
+      "depends_on": []
+    }
+  ],
+  "uncovered_prerequisites": [
+    {
+      "concept": "A concept not adequately taught by an imported course",
+      "reason": "Why it is needed"
+    }
+  ]
+}

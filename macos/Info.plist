@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDisplayName</key><string>Coursepath</string>
+  <key>CFBundleExecutable</key><string>Coursepath</string>
+  <key>CFBundleIconFile</key><string>Coursepath</string>
+  <key>CFBundleIdentifier</key><string>local.coursepath.app</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleName</key><string>Coursepath</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.3</string>
+  <key>CFBundleVersion</key><string>13</string>
+  <key>CoursepathProjectRoot</key><string></string>
+  <key>CoursepathPythonPath</key><string></string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>NSAppTransportSecurity</key>
+  <dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict>
+</plist>

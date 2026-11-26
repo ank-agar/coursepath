@@ -1,0 +1,308 @@
+import AppKit
+import Foundation
+import UniformTypeIdentifiers
+import WebKit
+
+final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    private var window: NSWindow!
+    private var webView: WKWebView!
+    private var spinner: NSProgressIndicator!
+    private var serverProcess: Process?
+    private var serverLogHandle: FileHandle?
+    private var serverLogURL: URL?
+    private let serviceURL = URL(string: "http://127.0.0.1:8765/")!
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        configureMainMenu()
+        configureWindow()
+        configureDockIcon()
+        connectToCoursepath()
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func configureMainMenu() {
+        let mainMenu = NSMenu()
+
+        let applicationItem = NSMenuItem()
+        let applicationMenu = NSMenu(title: "Coursepath")
+        applicationMenu.addItem(withTitle: "About Coursepath", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        applicationMenu.addItem(NSMenuItem.separator())
+        applicationMenu.addItem(withTitle: "Hide Coursepath", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = applicationMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        applicationMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        applicationMenu.addItem(NSMenuItem.separator())
+        applicationMenu.addItem(withTitle: "Quit Coursepath", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        applicationItem.submenu = applicationMenu
+        mainMenu.addItem(applicationItem)
+
+        let editItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Paste and Match Style", action: #selector(NSTextView.pasteAsPlainText(_:)), keyEquivalent: "v").keyEquivalentModifierMask = [.command, .option, .shift]
+        editMenu.addItem(withTitle: "Delete", action: #selector(NSText.delete(_:)), keyEquivalent: "")
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+        mainMenu.addItem(editItem)
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let process = serverProcess, process.isRunning {
+            process.terminate()
+        }
+        try? serverLogHandle?.close()
+    }
+
+    private func configureWindow() {
+        let frame = NSRect(x: 0, y: 0, width: 1080, height: 760)
+        window = NSWindow(
+            contentRect: frame,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Coursepath"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = false
+        let hour = Calendar.current.component(.hour, from: Date())
+        window.appearance = NSAppearance(named: hour >= 18 || hour < 6 ? .darkAqua : .aqua)
+        window.isMovableByWindowBackground = true
+        window.minSize = NSSize(width: 760, height: 520)
+        window.center()
+
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .default()
+        configuration.userContentController.add(self, name: "theme")
+        webView = WKWebView(frame: frame, configuration: configuration)
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.autoresizingMask = [.width, .height]
+        webView.setValue(false, forKey: "drawsBackground")
+
+        spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.controlSize = .regular
+        spinner.startAnimation(nil)
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+
+        let container = NSView(frame: frame)
+        container.autoresizingMask = [.width, .height]
+        container.addSubview(webView)
+        container.addSubview(spinner)
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: container.centerYAnchor)
+        ])
+        window.contentView = container
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        guard message.name == "theme", let theme = message.body as? String else { return }
+        window.appearance = NSAppearance(named: theme == "dark" ? .darkAqua : .aqua)
+    }
+
+    private func configureDockIcon() {
+        guard let iconURL = Bundle.main.url(forResource: "Coursepath", withExtension: "icns"),
+              let icon = NSImage(contentsOf: iconURL) else { return }
+        NSApp.applicationIconImage = icon
+    }
+
+    private func connectToCoursepath() {
+        healthCheck { [weak self] available in
+            guard let self else { return }
+            if available {
+                self.loadDashboard()
+            } else {
+                do {
+                    try self.startServer()
+                    self.waitForServer(attemptsRemaining: 60)
+                } catch {
+                    self.showStartupError(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func startServer() throws {
+        guard let pythonText = Bundle.main.object(forInfoDictionaryKey: "CoursepathPythonPath") as? String,
+              !pythonText.isEmpty else {
+            throw NSError(domain: "Coursepath", code: 2, userInfo: [NSLocalizedDescriptionKey: "Python could not be found."])
+        }
+        let root = try prepareRuntime()
+        let python = URL(fileURLWithPath: pythonText)
+        let tracker = root.appendingPathComponent("tracker.py")
+        guard FileManager.default.fileExists(atPath: tracker.path) else {
+            throw NSError(domain: "Coursepath", code: 3, userInfo: [NSLocalizedDescriptionKey: "Coursepath’s local service is missing."])
+        }
+
+        let process = Process()
+        let dataDirectory = root.appendingPathComponent("data", isDirectory: true)
+        try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
+        let logURL = dataDirectory.appendingPathComponent("coursepath-server.log")
+        if !FileManager.default.fileExists(atPath: logURL.path) {
+            FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        }
+        let logHandle = try FileHandle(forWritingTo: logURL)
+        try logHandle.seekToEnd()
+        process.executableURL = python
+        process.arguments = [tracker.path, "serve", "--host", "127.0.0.1", "--port", "8765"]
+        process.currentDirectoryURL = root
+        var environment = ProcessInfo.processInfo.environment
+        let toolDirectories = [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path,
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin",
+            "/sbin"
+        ]
+        environment["PATH"] = toolDirectories.joined(separator: ":")
+        environment["PYTHONUNBUFFERED"] = "1"
+        environment["COURSEPATH_PROJECT_ROOT"] = root.path
+        process.environment = environment
+        process.standardOutput = logHandle
+        process.standardError = logHandle
+        try process.run()
+        serverProcess = process
+        serverLogHandle = logHandle
+        serverLogURL = logURL
+    }
+
+    private func prepareRuntime() throws -> URL {
+        let fileManager = FileManager.default
+        guard let applicationSupport = fileManager.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask
+        ).first,
+        let bundledRuntime = Bundle.main.resourceURL?.appendingPathComponent("runtime", isDirectory: true) else {
+            throw NSError(domain: "Coursepath", code: 4, userInfo: [NSLocalizedDescriptionKey: "Coursepath could not locate its bundled files."])
+        }
+
+        let root = applicationSupport.appendingPathComponent("Coursepath", isDirectory: true)
+        try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+
+        // Refresh app code on every launch while leaving user data untouched.
+        for name in ["tracker.py", "static", "templates"] {
+            let source = bundledRuntime.appendingPathComponent(name)
+            let destination = root.appendingPathComponent(name)
+            if fileManager.fileExists(atPath: destination.path) {
+                try fileManager.removeItem(at: destination)
+            }
+            try fileManager.copyItem(at: source, to: destination)
+        }
+
+        let data = root.appendingPathComponent("data", isDirectory: true)
+        let state = data.appendingPathComponent("state.json")
+        if !fileManager.fileExists(atPath: state.path) {
+            if fileManager.fileExists(atPath: data.path) {
+                try fileManager.removeItem(at: data)
+            }
+            try fileManager.copyItem(
+                at: bundledRuntime.appendingPathComponent("data", isDirectory: true),
+                to: data
+            )
+        }
+        try fileManager.createDirectory(
+            at: root.appendingPathComponent("handoffs", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        return root
+    }
+
+    private func healthCheck(completion: @escaping (Bool) -> Void) {
+        var request = URLRequest(url: serviceURL.appendingPathComponent("api/health"))
+        request.timeoutInterval = 0.5
+        URLSession.shared.dataTask(with: request) { _, response, _ in
+            let available = (response as? HTTPURLResponse)?.statusCode == 200
+            DispatchQueue.main.async { completion(available) }
+        }.resume()
+    }
+
+    private func waitForServer(attemptsRemaining: Int) {
+        healthCheck { [weak self] available in
+            guard let self else { return }
+            if available {
+                self.loadDashboard()
+            } else if let process = self.serverProcess, !process.isRunning {
+                self.showStartupError(self.serverFailureMessage())
+            } else if attemptsRemaining > 0 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    self.waitForServer(attemptsRemaining: attemptsRemaining - 1)
+                }
+            } else {
+                self.showStartupError("Coursepath could not start its local service.")
+            }
+        }
+    }
+
+    private func serverFailureMessage() -> String {
+        guard let logURL = serverLogURL,
+              let data = try? Data(contentsOf: logURL),
+              let text = String(data: data.suffix(6000), encoding: .utf8),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return "Coursepath’s local service exited before it became ready."
+        }
+        return "Coursepath’s local service exited before it became ready.\n\n\(text)"
+    }
+
+    private func loadDashboard() {
+        webView.load(URLRequest(url: serviceURL))
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        spinner.stopAnimation(nil)
+        spinner.isHidden = true
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.allowedContentTypes = [.pdf]
+        panel.beginSheetModal(for: window) { response in
+            completionHandler(response == .OK ? panel.urls : nil)
+        }
+    }
+
+    private func showStartupError(_ message: String) {
+        spinner.stopAnimation(nil)
+        spinner.isHidden = true
+        let alert = NSAlert()
+        alert.messageText = "Coursepath couldn’t open"
+        alert.informativeText = message
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Quit")
+        alert.runModal()
+        NSApp.terminate(nil)
+    }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.run()

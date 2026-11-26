@@ -1,0 +1,34 @@
+# Python and macOS
+__pycache__/
+*.py[cod]
+.DS_Store
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# Coursepath keeps imported material, progress, chats, and logs here. None of
+# it belongs in source control. Keep only the empty directory scaffold.
+data/**
+!data/.gitkeep
+!data/courses/
+!data/courses/.gitkeep
+!data/papers/
+!data/papers/.gitkeep
+
+# Prepared handoffs contain local paths and study context.
+handoffs/**
+!handoffs/.gitkeep
+
+# Local research, scratch files, and packaged builds.
+work/
+outputs/
+*.app/
+*.zip
+*.log
+
+# Common build products
+build/
+dist/
+.build/
