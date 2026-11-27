@@ -14,6 +14,7 @@ const main = el("mainContent");
 const courseDialog = el("courseDialog");
 const paperDialog = el("paperDialog");
 const handoffDialog = el("handoffDialog");
+const storageDialog = el("storageDialog");
 const accountsDialog = el("accountsDialog");
 let paperFlowResizeHandler = null;
 
@@ -917,6 +918,24 @@ function openImportDialog(dialog, form, status) {
 el("importCourseButton").addEventListener("click", () => openImportDialog(courseDialog, el("courseForm"), el("courseFormStatus")));
 el("importPaperButton").addEventListener("click", () => openImportDialog(paperDialog, el("paperForm"), el("paperFormStatus")));
 el("accountsButton").addEventListener("click", async () => { await loadProviders(); accountsDialog.showModal(); });
+async function openStorageSettings() {
+  try {
+    const storage = await request("/api/storage");
+    el("stateDirectory").textContent = storage.state_directory;
+    el("materialsDirectory").textContent = storage.materials_directory;
+    storageDialog.showModal();
+  } catch (error) { toast(error.message); }
+}
+window.coursepathOpenStorageSettings = openStorageSettings;
+el("settingsButton").addEventListener("click", openStorageSettings);
+document.querySelectorAll("[data-choose-storage]").forEach((button) => button.addEventListener("click", () => {
+  if (!window.webkit?.messageHandlers?.storageLocation) {
+    toast("Folder selection is available in the Coursepath Mac app");
+    return;
+  }
+  storageDialog.close();
+  window.webkit.messageHandlers.storageLocation.postMessage(button.dataset.chooseStorage);
+}));
 document.querySelectorAll("[data-view='home']").forEach((button) => button.addEventListener("click", () => navigate("home")));
 el("closeHandoff").addEventListener("click", () => handoffDialog.close());
 el("closeHandoffSecondary").addEventListener("click", () => handoffDialog.close());

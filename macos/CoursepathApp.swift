@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var serverLogHandle: FileHandle?
     private var serverLogURL: URL?
     private let serviceURL = URL(string: "http://127.0.0.1:8765/")!
+    private let stateDirectoryKey = "CoursepathStateDirectory"
+    private let materialsDirectoryKey = "CoursepathMaterialsDirectory"
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -27,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let applicationItem = NSMenuItem()
         let applicationMenu = NSMenu(title: "Coursepath")
         applicationMenu.addItem(withTitle: "About Coursepath", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        applicationMenu.addItem(withTitle: "Storage Locations…", action: #selector(openStorageLocations(_:)), keyEquivalent: ",")
         applicationMenu.addItem(NSMenuItem.separator())
         applicationMenu.addItem(withTitle: "Hide Coursepath", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = applicationMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
@@ -87,6 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         configuration.userContentController.add(self, name: "theme")
+        configuration.userContentController.add(self, name: "storageLocation")
         webView = WKWebView(frame: frame, configuration: configuration)
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -115,8 +119,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage
     ) {
-        guard message.name == "theme", let theme = message.body as? String else { return }
-        window.appearance = NSAppearance(named: theme == "dark" ? .darkAqua : .aqua)
+        if message.name == "theme", let theme = message.body as? String {
+            window.appearance = NSAppearance(named: theme == "dark" ? .darkAqua : .aqua)
+            return
+        }
+        if message.name == "storageLocation", let kind = message.body as? String {
+            chooseStorageDirectory(kind: kind)
+        }
     }
 
     private func configureDockIcon() {
@@ -178,6 +187,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         environment["PATH"] = toolDirectories.joined(separator: ":")
         environment["PYTHONUNBUFFERED"] = "1"
         environment["COURSEPATH_PROJECT_ROOT"] = root.path
+        environment["COURSEPATH_STATE_DIR"] = configuredStateDirectory(root: root).path
+        environment["COURSEPATH_MATERIALS_DIR"] = configuredMaterialsDirectory(root: root).path
+        environment["COURSEPATH_HANDOFF_DIR"] = configuredHandoffDirectory(root: root).path
         process.environment = environment
         process.standardOutput = logHandle
         process.standardError = logHandle
@@ -226,6 +238,165 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             withIntermediateDirectories: true
         )
         return root
+    }
+
+    private func configuredStateDirectory(root: URL) -> URL {
+        if let path = UserDefaults.standard.string(forKey: stateDirectoryKey), !path.isEmpty {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        return root.appendingPathComponent("data", isDirectory: true)
+    }
+
+    private func configuredMaterialsDirectory(root: URL) -> URL {
+        if let path = UserDefaults.standard.string(forKey: materialsDirectoryKey), !path.isEmpty {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+        return root.appendingPathComponent("data", isDirectory: true)
+    }
+
+    private func configuredHandoffDirectory(root: URL) -> URL {
+        if UserDefaults.standard.string(forKey: stateDirectoryKey) != nil {
+            return configuredStateDirectory(root: root).appendingPathComponent("handoffs", isDirectory: true)
+        }
+        return root.appendingPathComponent("handoffs", isDirectory: true)
+    }
+
+    @objc private func openStorageLocations(_ sender: Any?) {
+        webView.evaluateJavaScript("window.coursepathOpenStorageSettings?.()")
+    }
+
+    private func chooseStorageDirectory(kind: String) {
+        guard kind == "state" || kind == "materials" else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Use Folder"
+        panel.message = kind == "state"
+            ? "Choose where Coursepath should keep progress, chats, backups, and handoffs."
+            : "Choose where Coursepath should keep imported PDFs and extracted page text."
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let destination = panel.url else { return }
+            self?.applyStorageDirectory(kind: kind, destination: destination)
+        }
+    }
+
+    private func applyStorageDirectory(kind: String, destination: URL) {
+        do {
+            let root = try prepareRuntime()
+            let current = kind == "state"
+                ? configuredStateDirectory(root: root)
+                : configuredMaterialsDirectory(root: root)
+            let normalizedDestination = destination.standardizedFileURL
+            if current.standardizedFileURL == normalizedDestination { return }
+
+            let existing = destinationContainsCoursepathData(kind: kind, destination: normalizedDestination)
+            let shouldCopy: Bool
+            if existing {
+                let alert = NSAlert()
+                alert.messageText = "This folder already contains Coursepath data"
+                alert.informativeText = "Coursepath can use the data already in this folder. Nothing will be overwritten."
+                alert.addButton(withTitle: "Use Existing Data")
+                alert.addButton(withTitle: "Cancel")
+                guard alert.runModal() == .alertFirstButtonReturn else { return }
+                shouldCopy = false
+            } else {
+                let alert = NSAlert()
+                alert.messageText = kind == "state" ? "Move learning progress here?" : "Move course materials here?"
+                alert.informativeText = "Coursepath can copy your current data into this folder. The original copy will remain in place as a backup."
+                alert.addButton(withTitle: "Copy Current Data")
+                alert.addButton(withTitle: "Cancel")
+                let response = alert.runModal()
+                guard response == .alertFirstButtonReturn else { return }
+                shouldCopy = true
+            }
+
+            stopServer()
+            try FileManager.default.createDirectory(at: normalizedDestination, withIntermediateDirectories: true)
+            if shouldCopy {
+                try copyStorageData(kind: kind, root: root, source: current, destination: normalizedDestination)
+            }
+            UserDefaults.standard.set(normalizedDestination.path, forKey: kind == "state" ? stateDirectoryKey : materialsDirectoryKey)
+            spinner.isHidden = false
+            spinner.startAnimation(nil)
+            try startServer()
+            waitForServer(attemptsRemaining: 80)
+        } catch {
+            showStorageError(error.localizedDescription)
+        }
+    }
+
+    private func destinationContainsCoursepathData(kind: String, destination: URL) -> Bool {
+        let names = kind == "state" ? ["state.json", "backups", "handoffs"] : ["courses", "papers"]
+        return names.contains { name in
+            let item = destination.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: item.path) else { return false }
+            if let contents = try? FileManager.default.contentsOfDirectory(atPath: item.path) {
+                return !contents.isEmpty
+            }
+            return true
+        }
+    }
+
+    private func copyStorageData(kind: String, root: URL, source: URL, destination: URL) throws {
+        let fileManager = FileManager.default
+        var pairs: [(URL, URL)] = []
+        if kind == "state" {
+            for name in ["state.json", "backups", "chatgpt-login.log", "claude-login.log"] {
+                pairs.append((source.appendingPathComponent(name), destination.appendingPathComponent(name)))
+            }
+            pairs.append((configuredHandoffDirectory(root: root), destination.appendingPathComponent("handoffs", isDirectory: true)))
+        } else {
+            for name in ["courses", "papers"] {
+                pairs.append((source.appendingPathComponent(name), destination.appendingPathComponent(name)))
+            }
+        }
+        for (from, to) in pairs where fileManager.fileExists(atPath: from.path) {
+            if fileManager.fileExists(atPath: to.path) {
+                var isFromDirectory: ObjCBool = false
+                var isToDirectory: ObjCBool = false
+                fileManager.fileExists(atPath: from.path, isDirectory: &isFromDirectory)
+                fileManager.fileExists(atPath: to.path, isDirectory: &isToDirectory)
+                let destinationIsEmptyDirectory: Bool
+                if isFromDirectory.boolValue && isToDirectory.boolValue {
+                    destinationIsEmptyDirectory = try fileManager.contentsOfDirectory(atPath: to.path).isEmpty
+                } else {
+                    destinationIsEmptyDirectory = false
+                }
+                if destinationIsEmptyDirectory {
+                    for child in try fileManager.contentsOfDirectory(at: from, includingPropertiesForKeys: nil) {
+                        try fileManager.copyItem(at: child, to: to.appendingPathComponent(child.lastPathComponent))
+                    }
+                    continue
+                }
+                throw NSError(domain: "Coursepath", code: 8, userInfo: [NSLocalizedDescriptionKey: "The selected folder changed while data was being copied. No existing files were overwritten."])
+            }
+            try fileManager.copyItem(at: from, to: to)
+        }
+    }
+
+    private func stopServer() {
+        if let process = serverProcess, process.isRunning {
+            process.terminate()
+            process.waitUntilExit()
+        }
+        serverProcess = nil
+        try? serverLogHandle?.close()
+        serverLogHandle = nil
+    }
+
+    private func showStorageError(_ message: String) {
+        let alert = NSAlert()
+        alert.messageText = "Coursepath couldn’t change that location"
+        alert.informativeText = message
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+        if serverProcess == nil {
+            try? startServer()
+            waitForServer(attemptsRemaining: 80)
+        }
     }
 
     private func healthCheck(completion: @escaping (Bool) -> Void) {

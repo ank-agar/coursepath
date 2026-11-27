@@ -32,10 +32,17 @@ ROOT = Path(
     )
 ).resolve()
 DATA_DIR = ROOT / "data"
-STATE_PATH = DATA_DIR / "state.json"
+STATE_DIR = Path(os.environ.get("COURSEPATH_STATE_DIR", DATA_DIR)).expanduser().resolve()
+MATERIALS_DIR = Path(os.environ.get("COURSEPATH_MATERIALS_DIR", DATA_DIR)).expanduser().resolve()
+STATE_PATH = STATE_DIR / "state.json"
 STATIC_DIR = ROOT / "static"
-HANDOFF_DIR = ROOT / "handoffs"
-BACKUP_DIR = DATA_DIR / "backups"
+HANDOFF_DIR = Path(
+    os.environ.get(
+        "COURSEPATH_HANDOFF_DIR",
+        STATE_DIR / "handoffs" if "COURSEPATH_STATE_DIR" in os.environ else ROOT / "handoffs",
+    )
+).expanduser().resolve()
+BACKUP_DIR = STATE_DIR / "backups"
 LOCK = threading.RLock()
 PROCESS_LOCK = threading.RLock()
 ACTIVE_PROCESSES: dict[str, subprocess.Popen[str]] = {}
@@ -88,9 +95,10 @@ def empty_state() -> dict[str, Any]:
 
 
 def ensure_layout() -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    (DATA_DIR / "courses").mkdir(exist_ok=True)
-    (DATA_DIR / "papers").mkdir(exist_ok=True)
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    MATERIALS_DIR.mkdir(parents=True, exist_ok=True)
+    (MATERIALS_DIR / "courses").mkdir(exist_ok=True)
+    (MATERIALS_DIR / "papers").mkdir(exist_ok=True)
     HANDOFF_DIR.mkdir(exist_ok=True)
     if not STATE_PATH.exists():
         write_state(empty_state())
@@ -102,6 +110,7 @@ def read_state() -> dict[str, Any]:
         if not STATE_PATH.exists():
             return empty_state()
         state = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+        rebase_handoff_references(state)
         state.setdefault("threads", [])
         for chat_thread in state["threads"]:
             chat_thread.setdefault("teaching_style", default_teaching_style())
@@ -113,10 +122,38 @@ def read_state() -> dict[str, Any]:
         return state
 
 
+def rebase_handoff_text(value: Any) -> Any:
+    if not isinstance(value, str) or "/handoffs/" not in value:
+        return value
+
+    def replacement(match: re.Match[str]) -> str:
+        destination = HANDOFF_DIR / match.group("name")
+        return str(destination) if destination.exists() else match.group("path")
+
+    return re.sub(
+        r"(?P<path>/[^`\n]*?/handoffs/(?P<name>[^/`\n]+\.md))",
+        replacement,
+        value,
+    )
+
+
+def rebase_handoff_references(state: dict[str, Any]) -> None:
+    """Make saved handoff links portable when the progress folder moves."""
+    for paper in state.get("papers", []):
+        for field in ("handoff_path", "prompt"):
+            if field in paper:
+                paper[field] = rebase_handoff_text(paper[field])
+    for chat_thread in state.get("threads", []):
+        for message in chat_thread.get("messages", []):
+            if "text" in message:
+                message["text"] = rebase_handoff_text(message["text"])
+
+
 def ensure_layout_without_state_recursion() -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    (DATA_DIR / "courses").mkdir(exist_ok=True)
-    (DATA_DIR / "papers").mkdir(exist_ok=True)
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    MATERIALS_DIR.mkdir(parents=True, exist_ok=True)
+    (MATERIALS_DIR / "courses").mkdir(exist_ok=True)
+    (MATERIALS_DIR / "papers").mkdir(exist_ok=True)
     HANDOFF_DIR.mkdir(exist_ok=True)
 
 
@@ -136,6 +173,27 @@ def create_daily_state_backup() -> None:
     destination = BACKUP_DIR / f"state-{datetime.now().strftime('%Y-%m-%d')}.json"
     if not destination.exists():
         shutil.copy2(STATE_PATH, destination)
+
+
+def resolve_material_path(source_path: str) -> Path:
+    """Resolve new material-relative paths and legacy project-relative paths."""
+    path = Path(source_path).expanduser()
+    if path.is_absolute():
+        return path.resolve()
+    material_relative = Path(*path.parts[1:]) if path.parts and path.parts[0] == "data" else path
+    material_candidate = (MATERIALS_DIR / material_relative).resolve()
+    if material_candidate.exists():
+        return material_candidate
+    legacy_candidate = (ROOT / path).resolve()
+    return legacy_candidate if legacy_candidate.exists() else material_candidate
+
+
+def storage_summary() -> dict[str, str]:
+    return {
+        "state_directory": str(STATE_DIR),
+        "materials_directory": str(MATERIALS_DIR),
+        "handoff_directory": str(HANDOFF_DIR),
+    }
 
 
 def slugify(value: str, fallback: str = "course") -> str:
@@ -362,7 +420,7 @@ def import_course(pdf_path: Path, code: str, name: str, chunk_size: int = 10) ->
     state = read_state()
     existing = {course["id"] for course in state["courses"]}
     course_id = unique_id(slugify(code or name), existing)
-    course_dir = DATA_DIR / "courses" / course_id
+    course_dir = MATERIALS_DIR / "courses" / course_id
     course_dir.mkdir(parents=True, exist_ok=False)
     destination = course_dir / "source.pdf"
     shutil.copy2(pdf_path, destination)
@@ -375,7 +433,7 @@ def import_course(pdf_path: Path, code: str, name: str, chunk_size: int = 10) ->
         "id": course_id,
         "code": code.strip() or course_id.upper(),
         "name": name.strip() or code.strip() or "Untitled course",
-        "source_path": str(destination.relative_to(ROOT)),
+        "source_path": str(destination.relative_to(MATERIALS_DIR)),
         "page_count": page_count,
         "extraction": extraction,
         "sections": sections,
@@ -390,7 +448,7 @@ def import_course(pdf_path: Path, code: str, name: str, chunk_size: int = 10) ->
 def import_uploaded_course(body: bytes, filename: str, code: str, name: str, chunk_size: int) -> dict[str, Any]:
     ensure_layout()
     validate_pdf_bytes(body)
-    staging = DATA_DIR / f".upload-{uuid.uuid4().hex}.pdf"
+    staging = MATERIALS_DIR / f".upload-{uuid.uuid4().hex}.pdf"
     staging.write_bytes(body)
     try:
         return import_course(staging, code=code, name=name, chunk_size=chunk_size)
@@ -489,7 +547,7 @@ def connect_provider(provider: str) -> None:
     if not cli:
         raise ValueError(f"The {provider} command-line app is not installed")
     command = [cli, "login"] if provider == "chatgpt" else [cli, "auth", "login", "--claudeai"]
-    log_path = DATA_DIR / f"{provider}-login.log"
+    log_path = STATE_DIR / f"{provider}-login.log"
     log_handle = log_path.open("a", encoding="utf-8")
     subprocess.Popen(
         command,
@@ -946,7 +1004,7 @@ def prepare_study_handoff(
     recent_lines = "\n".join(f"- {session.get('summary', 'Prior session')}" for session in recent_sessions)
     if not recent_lines:
         recent_lines = "- No prior sessions recorded."
-    content = f"""# Prepared study session: {course['code']}\n\nCourse: {course['name']}\nCourse ID: `{course_id}`\nPDF: `{(ROOT / course['source_path']).resolve()}`\nPage text: `{(DATA_DIR / 'courses' / course_id / 'pages').resolve()}`\n\n## Assigned material\n\n{section_lines}\n\n## Recent session summaries\n\n{recent_lines}\n\n## Session contract\n\n- {'Start with a short retrieval review based on the recent summaries.' if include_review else 'Skip the retrieval review unless a prerequisite gap appears.'}\n- Teach interactively and pause for the learner's answers.\n- Load only the assigned page files plus narrowly needed prerequisites.\n- Do not mark exposure as mastery.\n- At the end, record covered and genuinely mastered sections with `tracker.py record-session`.\n"""
+    content = f"""# Prepared study session: {course['code']}\n\nCourse: {course['name']}\nCourse ID: `{course_id}`\nPDF: `{resolve_material_path(course['source_path'])}`\nPage text: `{(MATERIALS_DIR / 'courses' / course_id / 'pages').resolve()}`\n\n## Assigned material\n\n{section_lines}\n\n## Recent session summaries\n\n{recent_lines}\n\n## Session contract\n\n- {'Start with a short retrieval review based on the recent summaries.' if include_review else 'Skip the retrieval review unless a prerequisite gap appears.'}\n- Teach interactively and pause for the learner's answers.\n- Load only the assigned page files plus narrowly needed prerequisites.\n- Do not mark exposure as mastery.\n- At the end, record covered and genuinely mastered sections with `tracker.py record-session`.\n"""
     handoff_path.write_text(content, encoding="utf-8")
     prompt = (
         f"Start the prepared Coursepath study session in `{handoff_path.resolve()}`. "
@@ -1014,7 +1072,7 @@ def import_paper(body: bytes, filename: str, title: str) -> dict[str, Any]:
     state = read_state()
     existing = {paper["id"] for paper in state["papers"]}
     paper_id = unique_id(slugify(title or Path(filename).stem, "paper"), existing)
-    paper_dir = DATA_DIR / "papers" / paper_id
+    paper_dir = MATERIALS_DIR / "papers" / paper_id
     paper_dir.mkdir(parents=True, exist_ok=False)
     destination = paper_dir / "source.pdf"
     destination.write_bytes(body)
@@ -1023,7 +1081,7 @@ def import_paper(body: bytes, filename: str, title: str) -> dict[str, Any]:
     paper = {
         "id": paper_id,
         "title": title.strip() or pdf_title(destination) or Path(filename).stem or "Untitled paper",
-        "source_path": str(destination.relative_to(ROOT)),
+        "source_path": str(destination.relative_to(MATERIALS_DIR)),
         "page_count": page_count,
         "extraction": extraction,
         "status": "awaiting_analysis",
@@ -1117,7 +1175,7 @@ def replace_sections(course_id: str, replacements: list[dict[str, Any]]) -> None
 def refine_course_sections(course_id: str) -> int:
     state = read_state()
     course = find_course(state, course_id)
-    pages_dir = DATA_DIR / "courses" / course_id / "pages"
+    pages_dir = MATERIALS_DIR / "courses" / course_id / "pages"
     replacements, source = infer_topic_sections(
         course_id, pages_dir, int(course["page_count"]), 10
     )
@@ -1249,17 +1307,20 @@ class CoursepathHandler(BaseHTTPRequestHandler):
             if path == "/api/providers":
                 self.send_json(provider_status())
                 return
+            if path == "/api/storage":
+                self.send_json(storage_summary())
+                return
             match = re.fullmatch(r"/api/courses/([^/]+)/pdf", path)
             if match:
                 state = read_state()
                 course = find_course(state, urllib.parse.unquote(match.group(1)))
-                self.serve_file(ROOT / course["source_path"])
+                self.serve_file(resolve_material_path(course["source_path"]))
                 return
             match = re.fullmatch(r"/api/papers/([^/]+)/pdf", path)
             if match:
                 state = read_state()
                 paper = find_paper(state, urllib.parse.unquote(match.group(1)))
-                self.serve_file(ROOT / paper["source_path"])
+                self.serve_file(resolve_material_path(paper["source_path"]))
                 return
             if path == "/":
                 self.serve_file(STATIC_DIR / "index.html")

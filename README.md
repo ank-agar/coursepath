@@ -57,7 +57,7 @@ Open **Accounts** to check whether Codex CLI and Claude Code are installed and s
 
 ## Local data and privacy
 
-The packaged app stores imported PDFs, extracted text, chats, provider session identifiers, and learning records in:
+By default, the packaged app stores imported PDFs, extracted text, chats, provider session identifiers, and learning records in:
 
 ```text
 ~/Library/Application Support/Coursepath
@@ -65,11 +65,18 @@ The packaged app stores imported PDFs, extracted text, chats, provider session i
 
 That directory is outside the app bundle, so rebuilding or replacing the app does not overwrite progress. The repository deliberately excludes all runtime data, generated handoffs, logs, and packaged builds. The build script creates an empty data scaffold and never places your live PDFs or chats inside a new app bundle.
 
+Open **Storage** in the app to choose two locations independently:
+
+- **Learning progress** holds `state.json`, chat/session records, daily backups, provider logs, and prepared handoffs.
+- **Course materials** holds imported course readers, research papers, and page-addressable extracted text.
+
+When switching folders, Coursepath can copy the current data and deliberately leaves the old copy in place as a backup. A folder that already contains Coursepath data can be reopened without overwriting it. Google Drive and other file-provider folders work when their contents are kept available offline; Coursepath does not require security-scoped bookmarks because this local build is not sandboxed.
+
 Coursepath itself listens only on `127.0.0.1`. When you start an AI-backed task, the selected provider CLI can read the prepared local material needed for that task; the provider's own privacy and data-use terms apply.
 
 ## Project status
 
-Coursepath is an early personal-tool release. Expect rough edges and changes to the state format. There is not yet an automated migration system, a notarized distribution, or a comprehensive test suite. Keep a backup of `~/Library/Application Support/Coursepath` before testing major changes.
+Coursepath is an early personal-tool release. Expect rough edges and changes to the state format. It is not notarized and does not yet have a comprehensive test suite. Keep a backup of your selected progress and materials folders before testing major changes.
 
 The app currently targets Apple silicon and assumes the local provider CLIs are trusted to access the project files used in a study session. It is not designed to be exposed as a network service or shared by multiple operating-system users.
 

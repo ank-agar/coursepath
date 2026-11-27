@@ -4,10 +4,10 @@ This project is a local learning tracker whose state is shared across fresh Code
 
 ## Core workflow
 
-- Read `data/state.json` before a study session or paper-prerequisite analysis.
-- Course PDFs live under `data/courses/<course-id>/source.pdf`.
-- Extracted, page-addressable text lives under `data/courses/<course-id>/pages/NNNN.txt`.
-- Prepared study and paper-analysis handoffs live under `handoffs/`.
+- Read the configured state file before a study session or paper-prerequisite analysis (`$COURSEPATH_STATE_DIR/state.json`, defaulting to `data/state.json`).
+- Course PDFs live under `$COURSEPATH_MATERIALS_DIR/courses/<course-id>/source.pdf` (default `data/courses/...`).
+- Extracted, page-addressable text lives under `$COURSEPATH_MATERIALS_DIR/courses/<course-id>/pages/NNNN.txt`.
+- Prepared study and paper-analysis handoffs live under `$COURSEPATH_HANDOFF_DIR` (default `handoffs/`).
 - Keep context small: open only the assigned pages and a small amount of adjacent material. Do not load an entire reader into the conversation unless necessary.
 
 ## Teaching sessions

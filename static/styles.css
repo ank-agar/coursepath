@@ -302,6 +302,17 @@ dialog::backdrop { background: rgba(0, 0, 0, .3); backdrop-filter: blur(3px); }
 .account-row span { display: block; color: var(--muted); font-size: .8rem; margin-top: 3px; }
 .account-action { display: flex; align-items: center; gap: 10px; }
 .account-action .connection-status { white-space: nowrap; margin: 0; }
+.storage-card { width: min(680px, calc(100vw - 32px)); }
+.storage-location-list { display: grid; gap: 12px; }
+.storage-location-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 20px; align-items: center; padding: 18px; border: 1px solid var(--line); border-radius: 12px; }
+.storage-location-row h3 { margin: 0 0 4px; font-size: 1rem; }
+.storage-location-row p { margin: 0 0 10px; color: var(--muted); }
+.storage-location-row code { display: block; max-width: 100%; overflow: hidden; color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem; text-overflow: ellipsis; white-space: nowrap; }
+
+@media (max-width: 620px) {
+  .storage-location-row { grid-template-columns: 1fr; }
+  .storage-location-row .button { justify-self: start; }
+}
 .connection-status.connected { color: var(--green-dark); }
 .thread-provider { font-size: .75rem; }
 

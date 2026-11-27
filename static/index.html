@@ -19,6 +19,7 @@
             <span class="theme-icon theme-icon-sun" aria-hidden="true">☀︎</span>
             <span class="theme-icon theme-icon-moon" aria-hidden="true">☾</span>
           </button>
+          <button class="button ghost" id="settingsButton">Storage</button>
           <button class="button ghost" id="accountsButton">Accounts</button>
           <button class="button ghost" id="importPaperButton">Add paper</button>
           <button class="button primary" id="importCourseButton">Import course</button>
@@ -123,6 +124,27 @@
         <div class="account-list" id="accountList"></div>
         <p class="form-note">ChatGPT usage follows your Codex plan limits. Claude usage follows your Claude Code account.</p>
         <div class="dialog-actions"><button class="button ghost" type="button" data-close-dialog="accountsDialog">Done</button></div>
+      </div>
+    </dialog>
+
+    <dialog id="storageDialog">
+      <div class="dialog-card storage-card">
+        <div class="dialog-heading">
+          <div><h2>Storage locations</h2><p>Keep progress and course files wherever you back them up.</p></div>
+          <button class="icon-button" type="button" data-close-dialog="storageDialog" aria-label="Close">×</button>
+        </div>
+        <div class="storage-location-list">
+          <section class="storage-location-row">
+            <div><h3>Learning progress</h3><p>Section status, chats, daily backups, and study handoffs.</p><code id="stateDirectory">Loading…</code></div>
+            <button class="button ghost" type="button" data-choose-storage="state">Choose folder</button>
+          </section>
+          <section class="storage-location-row">
+            <div><h3>Course materials</h3><p>Imported course readers, papers, and extracted page text.</p><code id="materialsDirectory">Loading…</code></div>
+            <button class="button ghost" type="button" data-choose-storage="materials">Choose folder</button>
+          </section>
+        </div>
+        <p class="form-note">When you copy existing data, Coursepath leaves the previous copy in place as a backup. Cloud-synced folders work best when they are available offline.</p>
+        <div class="dialog-actions"><button class="button ghost" type="button" data-close-dialog="storageDialog">Done</button></div>
       </div>
     </dialog>
 
