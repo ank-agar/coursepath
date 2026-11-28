@@ -67,7 +67,7 @@ That directory is outside the app bundle, so rebuilding or replacing the app doe
 
 Open **Storage** in the app to choose two locations independently:
 
-- **Learning progress** holds `state.json`, chat/session records, daily backups, provider logs, and prepared handoffs.
+- **Learning progress** holds `state.json`, chat/session records, daily backups, provider and server logs, and prepared handoffs.
 - **Course materials** holds imported course readers, research papers, and page-addressable extracted text.
 
 When switching folders, Coursepath can copy the current data and deliberately leaves the old copy in place as a backup. A folder that already contains Coursepath data can be reopened without overwriting it. Google Drive and other file-provider folders work when their contents are kept available offline; Coursepath does not require security-scoped bookmarks because this local build is not sandboxed.

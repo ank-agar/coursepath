@@ -163,9 +163,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
 
         let process = Process()
-        let dataDirectory = root.appendingPathComponent("data", isDirectory: true)
-        try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
-        let logURL = dataDirectory.appendingPathComponent("coursepath-server.log")
+        let logDirectory = configuredStateDirectory(root: root)
+        try FileManager.default.createDirectory(at: logDirectory, withIntermediateDirectories: true)
+        let logURL = logDirectory.appendingPathComponent("coursepath-server.log")
         if !FileManager.default.fileExists(atPath: logURL.path) {
             FileManager.default.createFile(atPath: logURL.path, contents: nil)
         }
@@ -222,21 +222,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             try fileManager.copyItem(at: source, to: destination)
         }
 
-        let data = root.appendingPathComponent("data", isDirectory: true)
-        let state = data.appendingPathComponent("state.json")
-        if !fileManager.fileExists(atPath: state.path) {
-            if fileManager.fileExists(atPath: data.path) {
-                try fileManager.removeItem(at: data)
-            }
-            try fileManager.copyItem(
-                at: bundledRuntime.appendingPathComponent("data", isDirectory: true),
-                to: data
+        if UserDefaults.standard.string(forKey: stateDirectoryKey) == nil {
+            try fileManager.createDirectory(
+                at: root.appendingPathComponent("handoffs", isDirectory: true),
+                withIntermediateDirectories: true
             )
         }
-        try fileManager.createDirectory(
-            at: root.appendingPathComponent("handoffs", isDirectory: true),
-            withIntermediateDirectories: true
-        )
         return root
     }
 
@@ -343,7 +334,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let fileManager = FileManager.default
         var pairs: [(URL, URL)] = []
         if kind == "state" {
-            for name in ["state.json", "backups", "chatgpt-login.log", "claude-login.log"] {
+            for name in ["state.json", "backups", "chatgpt-login.log", "claude-login.log", "coursepath-server.log"] {
                 pairs.append((source.appendingPathComponent(name), destination.appendingPathComponent(name)))
             }
             pairs.append((configuredHandoffDirectory(root: root), destination.appendingPathComponent("handoffs", isDirectory: true)))
