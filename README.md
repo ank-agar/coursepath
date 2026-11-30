@@ -55,7 +55,7 @@ python3 tracker.py serve --open
 3. Continue the conversation inside Coursepath. Teaching controls insert their exact instructions into the composer, provider sessions are resumable, and **Stop** terminates an active response.
 4. Import a research paper and run a prerequisite analysis. Coursepath shows a minimal page-level learning path across your courses, including dependency order and material not covered by them.
 
-Use **Continue on mobile** in a study-chat header to prepare a portable prompt and open a real ChatGPT or Claude website conversation. Press Send in the provider website to add that conversation to your account history so it appears on mobile. This is an explicit handoff rather than live synchronization: Coursepath cannot automatically see later website replies. When the mobile lesson is finished, ask for a Coursepath checkpoint and paste it into **Import checkpoint**; Coursepath previews every status change before applying it.
+Use **Continue on mobile** in a study-chat header to prepare a portable prompt and open ChatGPT or Claude in the default browser. Review or edit the prompt in Coursepath, then copy it into the provider chat and press Send to add that conversation to your account history so it appears on mobile. This is an explicit handoff rather than live synchronization: Coursepath cannot automatically see later website replies. When the mobile lesson is finished, ask for a Coursepath checkpoint and paste it into **Import checkpoint**; Coursepath previews every status change before applying it.
 
 Open **Accounts** to check whether Codex CLI and Claude Code are installed and signed in. The dashboard watches the shared local state, so updates written by a provider chat appear without restarting the app.
 

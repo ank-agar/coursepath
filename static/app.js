@@ -1477,7 +1477,7 @@ function openWebHandoff(threadId, target = "chatgpt") {
 function externalHandoffUrl(target, prompt) {
   const encoded = encodeURIComponent(prompt);
   return target === "claude"
-    ? `claude://claude.ai/new?q=${encoded}`
+    ? "https://claude.ai/new"
     : `https://chatgpt.com/?prompt=${encoded}`;
 }
 

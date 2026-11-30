@@ -79,6 +79,10 @@ class MobileHandoffTests(unittest.TestCase):
         self.assertLessEqual(handoff["char_count"], 11_500)
         self.assertLessEqual(len(handoff["open_url"]), 13_100)
 
+    def test_claude_handoff_opens_in_default_browser(self):
+        handoff = tracker.build_web_handoff(self.thread_id, "claude")
+        self.assertEqual(handoff["open_url"], "https://claude.ai/new")
+
     def test_portable_text_removes_common_local_path_forms(self):
         source = "Open '/Volumes/Drive Name/notes.md', file:///Users/test/notes.md, and C:\\Users\\test\\notes.md"
         portable = tracker.portable_message_text(source)

@@ -952,7 +952,7 @@ This lesson began in a local {provider_name(str(chat_thread.get('provider') or '
         open_url = f"https://chatgpt.com/?prompt={encoded}"
         target_label = "ChatGPT"
     else:
-        open_url = f"claude://claude.ai/new?q={encoded}"
+        open_url = "https://claude.ai/new"
         target_label = "Claude"
     return {
         "prompt": prompt,

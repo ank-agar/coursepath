@@ -163,14 +163,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private func openExternalURL(_ rawURL: String) {
         guard let url = URL(string: rawURL), let scheme = url.scheme?.lowercased() else { return }
         let host = url.host?.lowercased()
-        if scheme == "https", host == "chatgpt.com" {
+        if scheme == "https", host == "chatgpt.com" || host == "claude.ai" {
             NSWorkspace.shared.open(url)
             return
-        }
-        if scheme == "claude", host == "claude.ai" {
-            if !NSWorkspace.shared.open(url), let fallback = URL(string: "https://claude.ai/new") {
-                NSWorkspace.shared.open(fallback)
-            }
         }
     }
 
