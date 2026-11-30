@@ -58,8 +58,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
-        viewMenu.addItem(withTitle: "Zoom In", action: #selector(zoomInLearningPane(_:)), keyEquivalent: "+")
-        viewMenu.addItem(withTitle: "Zoom Out", action: #selector(zoomOutLearningPane(_:)), keyEquivalent: "-")
+        viewMenu.addItem(withTitle: "Increase Text Size", action: #selector(zoomInLearningPane(_:)), keyEquivalent: "+")
+        viewMenu.addItem(withTitle: "Decrease Text Size", action: #selector(zoomOutLearningPane(_:)), keyEquivalent: "-")
         viewMenu.addItem(NSMenuItem.separator())
         viewMenu.addItem(withTitle: "Actual Size", action: #selector(resetLearningPaneZoom(_:)), keyEquivalent: "0")
         viewItem.submenu = viewMenu
