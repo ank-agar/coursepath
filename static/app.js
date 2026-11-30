@@ -631,11 +631,26 @@ function renderMarkdownTable(lines, start) {
   return { html: `<div class="markdown-table-wrap"><table>${head}${body}</table></div>`, next: cursor };
 }
 
+function parseChoiceSummary(value) {
+  const match = String(value || "").trim().match(/^(?:\*\*)?([A-H])(?:[.):])(?:\*\*)?\s+(.+)$/i);
+  return match ? { letter: match[1].toUpperCase(), text: match[2] } : null;
+}
+
+function choiceDetailsAt(lines, start) {
+  if (!/^<details\s*>$/i.test(String(lines[start] || "").trim())) return null;
+  let cursor = start + 1;
+  while (cursor < lines.length && !lines[cursor].trim()) cursor += 1;
+  const summary = String(lines[cursor] || "").trim().match(/^<summary>([\s\S]*)<\/summary>$/i);
+  return summary ? parseChoiceSummary(summary[1]) : null;
+}
+
 function renderMarkdown(text) {
   const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
   const output = [];
   let paragraph = [];
   let listType = null;
+  let quizGroupOpen = false;
+  let insideChoiceDetails = false;
   const flushParagraph = () => {
     if (!paragraph.length) return;
     output.push(`<p>${paragraph.map((line) => renderInlineMarkdown(line.trim())).join("<br>")}</p>`);
@@ -646,10 +661,17 @@ function renderMarkdown(text) {
     output.push(`</${listType}>`);
     listType = null;
   };
+  const closeQuizGroup = () => {
+    if (!quizGroupOpen) return;
+    output.push("</div>");
+    quizGroupOpen = false;
+  };
   let index = 0;
   while (index < lines.length) {
     const line = lines[index];
     const trimmed = line.trim();
+    const choiceDetails = choiceDetailsAt(lines, index);
+    if (quizGroupOpen && !insideChoiceDetails && trimmed && !choiceDetails) closeQuizGroup();
     const fence = trimmed.match(/^(```|~~~)([^`]*)$/);
     if (fence) {
       flushParagraph(); closeList();
@@ -682,14 +704,31 @@ function renderMarkdown(text) {
       index += 1; continue;
     }
     if (/^<details\s*>$/i.test(trimmed)) {
-      flushParagraph(); closeList(); output.push('<details class="markdown-details">'); index += 1; continue;
+      flushParagraph(); closeList();
+      if (choiceDetails) {
+        if (!quizGroupOpen) {
+          output.push('<div class="interactive-quiz-card" role="group" aria-label="Answer choices">');
+          quizGroupOpen = true;
+        }
+        output.push('<details class="markdown-details quiz-choice-details">');
+        insideChoiceDetails = true;
+      } else {
+        closeQuizGroup();
+        output.push('<details class="markdown-details">');
+      }
+      index += 1; continue;
     }
     if (/^<\/details\s*>$/i.test(trimmed)) {
-      flushParagraph(); closeList(); output.push("</details>"); index += 1; continue;
+      flushParagraph(); closeList(); output.push("</details>"); insideChoiceDetails = false; index += 1; continue;
     }
     const summary = trimmed.match(/^<summary>([\s\S]*)<\/summary>$/i);
     if (summary) {
-      flushParagraph(); closeList(); output.push(`<summary>${renderInlineMarkdown(summary[1])}</summary>`); index += 1; continue;
+      flushParagraph(); closeList();
+      const choice = parseChoiceSummary(summary[1]);
+      output.push(choice && insideChoiceDetails
+        ? `<summary class="quiz-choice-summary"><span class="mcq-letter" aria-hidden="true">${choice.letter}</span><span>${renderInlineMarkdown(choice.text)}</span></summary>`
+        : `<summary>${renderInlineMarkdown(summary[1])}</summary>`);
+      index += 1; continue;
     }
     if (/^([-*_])(?:\s*\1){2,}$/.test(trimmed)) {
       flushParagraph(); closeList(); output.push("<hr>"); index += 1; continue;
@@ -719,7 +758,7 @@ function renderMarkdown(text) {
     paragraph.push(line);
     index += 1;
   }
-  flushParagraph(); closeList();
+  flushParagraph(); closeList(); closeQuizGroup();
   return output.join("");
 }
 
@@ -774,10 +813,10 @@ function renderMessageContent(text, keyPrefix) {
       output += escapeHtml(match[0]);
     } else {
       const key = `${keyPrefix}-${index++}`;
-      output += `<section class="mcq-card" data-mcq-key="${escapeHtml(key)}" data-mcq-answer="${quiz.answer}">
+      output += `<section class="mcq-card" role="group" aria-label="${escapeHtml(quiz.question)}" data-mcq-key="${escapeHtml(key)}" data-mcq-answer="${quiz.answer}">
         <p class="mcq-question">${escapeHtml(quiz.question)}</p>
-        <div class="mcq-options">${quiz.options.map((letter) => `<button type="button" class="mcq-option" data-choice="${letter}"><strong>${letter}.</strong> ${escapeHtml(quiz.choices[letter])}</button>`).join("")}</div>
-        <p class="mcq-feedback" hidden><strong data-mcq-result></strong>${quiz.why ? ` ${escapeHtml(quiz.why)}` : ""}</p>
+        <div class="mcq-options">${quiz.options.map((letter) => `<button type="button" class="mcq-option" data-choice="${letter}" aria-pressed="false"><span class="mcq-letter" aria-hidden="true">${letter}</span><span class="mcq-choice">${escapeHtml(quiz.choices[letter])}</span></button>`).join("")}</div>
+        <p class="mcq-feedback" role="status" aria-live="polite" hidden><strong data-mcq-result></strong>${quiz.why ? ` ${escapeHtml(quiz.why)}` : ""}</p>
       </section>`;
     }
     cursor = pattern.lastIndex;
@@ -789,6 +828,8 @@ function applyMcqSelection(card, choice) {
   const answer = card.dataset.mcqAnswer;
   card.querySelectorAll(".mcq-option").forEach((button) => {
     button.disabled = true;
+    button.setAttribute("aria-pressed", String(button.dataset.choice === choice));
+    if (button.dataset.choice === choice) button.classList.add("selected");
     if (button.dataset.choice === answer) button.classList.add("correct");
     if (button.dataset.choice === choice && choice !== answer) button.classList.add("incorrect");
   });
@@ -815,10 +856,13 @@ function renderThread(chatThread) {
   const activity = chatThread.activity || `${provider} is working…`;
   const activeStyleCount = Object.values(chatThread.teaching_style?.features || {}).filter(Boolean).length;
   const savedDraft = readDraft(chatThread.id);
-  const nearBottom = main.scrollHeight - main.scrollTop - main.clientHeight < 220;
+  const priorMessages = el("chatMessages");
+  const priorScrollTop = priorMessages?.scrollTop || 0;
+  const nearBottom = !priorMessages || priorMessages.scrollHeight - priorMessages.scrollTop - priorMessages.clientHeight < 220;
   const shouldFollow = chatThread.status === "running" && (chatThread.messages.length <= 1 || nearBottom);
   main.innerHTML = `
-    <div class="page-heading thread-heading">
+    <section class="thread-view">
+    <header class="thread-heading">
       <div class="thread-title-block">
         <h1 id="threadTitleDisplay">${escapeHtml(chatThread.title)}</h1>
         <input class="thread-title-input" id="threadTitleInput" value="${escapeHtml(chatThread.title)}" maxlength="120" hidden />
@@ -828,7 +872,7 @@ function renderThread(chatThread) {
         <button class="quiet-icon-button" type="button" id="renameThread" aria-label="Rename chat" title="Rename chat">✎</button>
         <button class="button ghost small" type="button" id="archiveThread" ${chatThread.status === "running" ? "disabled" : ""}>${chatThread.archived ? "Restore" : "Archive"}</button>
       </div>
-    </div>
+    </header>
     <div class="chat-messages" id="chatMessages">
       ${chatThread.messages.map((message, index) => message.role === "system" ? `<div class="chat-message system">${escapeHtml(message.text)}</div>` : `<article class="chat-message ${message.role}">
         <div class="message-label">${message.role === "assistant" ? provider : index === 0 ? "Prompt sent" : "You"}</div>
@@ -838,12 +882,8 @@ function renderThread(chatThread) {
       ${chatThread.status === "running" ? `<div class="thinking"><span></span><span></span><span></span><span class="thinking-label">${escapeHtml(activity)}</span></div>` : ""}
       ${chatThread.error ? `<div class="thread-error">${escapeHtml(chatThread.error)}</div>` : ""}
     </div>
+    <div class="thread-composer-dock">
     <form class="chat-composer" id="chatComposer">
-      <div class="composer-toolbar">
-        <button class="composer-style-toggle" type="button" id="toggleComposerStyle" aria-expanded="false" ${chatThread.status === "running" ? "disabled" : ""}>
-          <span id="composerStyleLabel">Teaching prompt · ${activeStyleCount} on</span><span aria-hidden="true">⌄</span>
-        </button>
-      </div>
       <div class="composer-style-panel" id="composerStylePanel" hidden>
         <div class="style-toolbar"><label for="threadStylePreset">Add teaching instructions</label><select id="threadStylePreset" aria-label="Teaching style preset"></select></div>
         <div class="style-chips" id="threadStyleChips"></div>
@@ -852,17 +892,24 @@ function renderThread(chatThread) {
         <textarea class="prompt-preview compact" id="threadStylePrompt" rows="7" spellcheck="true"></textarea>
         <div class="style-actions"><button class="button small primary" type="button" id="insertTeachingPrompt">Add to message</button></div>
       </div>
-      <div class="composer-input-row">
-        <textarea id="chatInput" rows="2" placeholder="Reply to continue… · Enter to send, Shift+Enter for a new line" ${chatThread.status === "running" ? "disabled" : ""}>${escapeHtml(savedDraft)}</textarea>
-        ${chatThread.status === "running" ? `<button class="button danger" type="button" id="stopResponse">Stop</button>` : `<button class="button primary" type="submit">Send</button>`}
+      <textarea id="chatInput" rows="1" placeholder="Reply to continue…" ${chatThread.status === "running" ? "disabled" : ""}>${escapeHtml(savedDraft)}</textarea>
+      <div class="composer-footer">
+        <button class="composer-style-toggle" type="button" id="toggleComposerStyle" aria-expanded="false" ${chatThread.status === "running" ? "disabled" : ""}>
+          <span id="composerStyleLabel">Teaching prompt · ${activeStyleCount} on</span><span aria-hidden="true">⌄</span>
+        </button>
+        ${chatThread.status === "running" ? `<button class="composer-submit stop" type="button" id="stopResponse" aria-label="Stop response" title="Stop response"><span aria-hidden="true">■</span></button>` : `<button class="composer-submit" type="submit" aria-label="Send message" title="Send message"><span aria-hidden="true">↑</span></button>`}
       </div>
     </form>
+    </div>
+    </section>
   `;
   setStyleEditor("thread", chatThread.teaching_style || styleFromPreset());
   el("threadStylePrompt").value = teachingPrompt(chatThread.teaching_style || styleFromPreset());
   bindMcqs();
   requestAnimationFrame(() => renderMermaidDiagrams(el("chatMessages")));
-  if (shouldFollow) requestAnimationFrame(() => main.scrollTo({ top: main.scrollHeight, behavior: "smooth" }));
+  const messages = el("chatMessages");
+  if (shouldFollow) requestAnimationFrame(() => messages.scrollTo({ top: messages.scrollHeight, behavior: "smooth" }));
+  else messages.scrollTop = priorScrollTop;
   const titleDisplay = el("threadTitleDisplay");
   const titleInput = el("threadTitleInput");
   const finishRename = async (save) => {
@@ -935,12 +982,18 @@ function renderThread(chatThread) {
   el("stopResponse")?.addEventListener("click", async () => {
     const button = el("stopResponse");
     button.disabled = true;
-    button.textContent = "Stopping…";
+    button.innerHTML = '<span aria-hidden="true">…</span>';
+    button.title = "Stopping response";
     try {
       await request(`/api/threads/${encodeURIComponent(chatThread.id)}/stop`, { method: "POST" });
       await loadState();
       toast("Response stopped");
-    } catch (error) { toast(error.message); button.disabled = false; button.textContent = "Stop"; }
+    } catch (error) {
+      toast(error.message);
+      button.disabled = false;
+      button.innerHTML = '<span aria-hidden="true">■</span>';
+      button.title = "Stop response";
+    }
   });
   el("chatComposer").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -956,7 +1009,16 @@ function renderThread(chatThread) {
       await loadState();
     } catch (error) { toast(error.message); }
   });
-  el("chatInput").addEventListener("input", (event) => writeDraft(chatThread.id, event.target.value));
+  const resizeComposerInput = (input) => {
+    input.classList.toggle("is-empty", !input.value.trim());
+    input.style.height = "36px";
+    if (input.value.trim()) input.style.height = `${Math.min(input.scrollHeight, 200)}px`;
+  };
+  el("chatInput").addEventListener("input", (event) => {
+    writeDraft(chatThread.id, event.target.value);
+    resizeComposerInput(event.target);
+  });
+  requestAnimationFrame(() => resizeComposerInput(el("chatInput")));
   el("chatInput").addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
@@ -967,7 +1029,7 @@ function renderThread(chatThread) {
 
 function render() {
   if (!state.data) { main.innerHTML = `<div class="loading">Loading your learning map…</div>`; return; }
-  main.dataset.layout = state.view.type === "paper" ? "paper" : "standard";
+  main.dataset.layout = state.view.type === "paper" ? "paper" : state.view.type === "thread" ? "thread" : "standard";
   renderSidebar();
   document.querySelectorAll("[data-view='home']").forEach((button) => button.classList.toggle("active", state.view.type === "home"));
   if (state.view.type === "course") {
