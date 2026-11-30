@@ -10,7 +10,8 @@ const state = {
 };
 
 const el = (id) => document.getElementById(id);
-const main = el("mainContent");
+const mainViewport = el("mainContent");
+const main = el("learningPane");
 const courseDialog = el("courseDialog");
 const paperDialog = el("paperDialog");
 const handoffDialog = el("handoffDialog");
@@ -30,10 +31,11 @@ function clampLearningPaneZoom(value) {
 
 function applyLearningPaneZoom(value, persist = true) {
   learningPaneZoom = clampLearningPaneZoom(value);
-  main.style.zoom = String(learningPaneZoom);
+  main.style.transform = `scale(${learningPaneZoom})`;
+  main.style.transformOrigin = "top left";
   main.style.width = `${100 / learningPaneZoom}%`;
   main.style.height = `${100 / learningPaneZoom}%`;
-  main.setAttribute("aria-label", `Learning pane, ${Math.round(learningPaneZoom * 100)}% zoom`);
+  mainViewport.setAttribute("aria-label", `Learning pane, ${Math.round(learningPaneZoom * 100)}% zoom`);
   if (persist) {
     try { localStorage.setItem(LEARNING_ZOOM_KEY, String(learningPaneZoom)); }
     catch { /* Zoom should still work when local storage is unavailable. */ }
