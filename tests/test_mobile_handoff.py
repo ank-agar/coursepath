@@ -79,6 +79,13 @@ class MobileHandoffTests(unittest.TestCase):
         self.assertLessEqual(handoff["char_count"], 11_500)
         self.assertLessEqual(len(handoff["open_url"]), 13_100)
 
+    def test_portable_text_removes_common_local_path_forms(self):
+        source = "Open '/Volumes/Drive Name/notes.md', file:///Users/test/notes.md, and C:\\Users\\test\\notes.md"
+        portable = tracker.portable_message_text(source)
+        self.assertNotIn("/Volumes/", portable)
+        self.assertNotIn("/Users/", portable)
+        self.assertNotIn("C:\\Users", portable)
+
     def test_checkpoint_requires_json_lists(self):
         payload = {
             "course_id": "cs-test",

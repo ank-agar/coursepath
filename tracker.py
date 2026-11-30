@@ -48,7 +48,7 @@ PROCESS_LOCK = threading.RLock()
 ACTIVE_PROCESSES: dict[str, subprocess.Popen[str]] = {}
 CANCELLED_TURNS: set[str] = set()
 VALID_STATUSES = {"unstarted", "studying", "covered", "mastered"}
-RUNTIME_VERSION = 30
+RUNTIME_VERSION = 31
 
 TEACHING_FEATURES = {
     "foundations": "Teach from the conceptual basics upward so nothing feels like a leap. Briefly review relevant material Coursepath shows the learner has already covered or mastered, then use it as the base for what comes next.",
@@ -800,6 +800,7 @@ def portable_message_text(value: Any) -> str:
         count=1,
     )
     text = re.sub(r"`(?:file://)?/(?:Users|Volumes|private|var|tmp)/[^`\n]+`", "[local Coursepath file omitted]", text)
+    text = re.sub(r"([\"'])(?:file://)?/(?:Users|Volumes|private|var|tmp)/[^\n\"']+\1", "[local Coursepath file omitted]", text)
     text = re.sub(r"(?:file://)?/(?:Users|Volumes|private|var|tmp)/\S+", "[local Coursepath file omitted]", text)
     text = re.sub(r"\b[A-Za-z]:\\(?:Users\\)?[^\n`]+", "[local Coursepath file omitted]", text)
     text = re.sub(r"[^.\n]*\bAGENTS\.md\b[^.\n]*\.?", "", text, flags=re.IGNORECASE)
