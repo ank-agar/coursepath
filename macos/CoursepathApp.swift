@@ -118,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         configuration.websiteDataStore = .default()
         configuration.userContentController.add(self, name: "theme")
         configuration.userContentController.add(self, name: "storageLocation")
+        configuration.userContentController.add(self, name: "openExternal")
         webView = WKWebView(frame: frame, configuration: configuration)
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -152,6 +153,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
         if message.name == "storageLocation", let kind = message.body as? String {
             chooseStorageDirectory(kind: kind)
+            return
+        }
+        if message.name == "openExternal", let rawURL = message.body as? String {
+            openExternalURL(rawURL)
+        }
+    }
+
+    private func openExternalURL(_ rawURL: String) {
+        guard let url = URL(string: rawURL), let scheme = url.scheme?.lowercased() else { return }
+        let host = url.host?.lowercased()
+        if scheme == "https", host == "chatgpt.com" {
+            NSWorkspace.shared.open(url)
+            return
+        }
+        if scheme == "claude", host == "claude.ai" {
+            if !NSWorkspace.shared.open(url), let fallback = URL(string: "https://claude.ai/new") {
+                NSWorkspace.shared.open(fallback)
+            }
         }
     }
 

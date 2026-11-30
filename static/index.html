@@ -62,7 +62,7 @@
         title="Drag to resize. Double-click to reset."
       ></div>
 
-      <main class="learning-pane-viewport" id="mainContent" aria-live="polite">
+      <main class="learning-pane-viewport" id="mainContent">
         <div class="main" id="learningPane"></div>
       </main>
     </div>
@@ -115,8 +115,8 @@
         <textarea class="prompt-preview" id="launchPromptPreview" rows="13" spellcheck="true"></textarea>
         <textarea id="handoffPrompt" hidden readonly></textarea>
         <div class="provider-actions">
-          <button class="button provider-button" id="startChatGPT"><span class="provider-mark">◎</span>Start with ChatGPT</button>
-          <button class="button provider-button" id="startClaude"><span class="provider-mark">A</span>Start with Claude</button>
+          <button class="button provider-button" id="startChatGPT"><span class="provider-mark">◎</span>Start locally with Codex</button>
+          <button class="button provider-button" id="startClaude"><span class="provider-mark">A</span>Start locally with Claude Code</button>
         </div>
         <div class="dialog-actions"><button class="button ghost" id="closeHandoffSecondary">Done</button><button class="button ghost" id="copyHandoff">Copy handoff</button></div>
       </div>
@@ -125,12 +125,54 @@
     <dialog id="accountsDialog">
       <div class="dialog-card accounts-card">
         <div class="dialog-heading">
-          <div><h2>Model accounts</h2><p>Coursepath uses the official local apps. No API keys.</p></div>
+          <div><h2>Model accounts</h2><p>Coursepath connects to the local Codex and Claude Code apps. No API keys.</p></div>
           <button class="icon-button" type="button" data-close-dialog="accountsDialog" aria-label="Close">×</button>
         </div>
         <div class="account-list" id="accountList"></div>
-        <p class="form-note">ChatGPT usage follows your Codex plan limits. Claude usage follows your Claude Code account.</p>
+        <p class="form-note">These local sessions stay in Coursepath and do not appear in your ChatGPT or Claude website history. Usage follows the account connected to each CLI.</p>
         <div class="dialog-actions"><button class="button ghost" type="button" data-close-dialog="accountsDialog">Done</button></div>
+      </div>
+    </dialog>
+
+    <dialog id="webHandoffDialog">
+      <div class="dialog-card web-handoff-card">
+        <div class="dialog-heading">
+          <div><h2>Continue on mobile</h2><p>Move this lesson into a real provider chat that appears in your account history.</p></div>
+          <button class="icon-button" type="button" data-close-dialog="webHandoffDialog" aria-label="Close">×</button>
+        </div>
+        <div class="web-handoff-choice" role="group" aria-label="Mobile chat provider">
+          <button class="web-provider-choice" type="button" data-web-target="chatgpt" aria-pressed="true">ChatGPT</button>
+          <button class="web-provider-choice" type="button" data-web-target="claude" aria-pressed="false">Claude</button>
+        </div>
+        <p class="web-handoff-explanation">Coursepath will prepare a portable prompt without local file paths. Review it here, then open the provider and press Send. That new conversation will sync to the provider’s mobile app.</p>
+        <label class="prompt-preview-label" for="webHandoffPrompt">Prompt to paste into the web chat</label>
+        <textarea class="prompt-preview web-handoff-prompt" id="webHandoffPrompt" rows="14" spellcheck="true"></textarea>
+        <div class="web-handoff-meta"><span id="webHandoffCount"></span><span id="webHandoffWarning" hidden>Earlier transcript was shortened to fit.</span></div>
+        <p class="form-note">Coursepath cannot see later replies from the website automatically. Ask the web chat for a Coursepath checkpoint when you finish.</p>
+        <div class="dialog-actions">
+          <button class="button ghost" type="button" id="importMobileCheckpoint">Import checkpoint</button>
+          <button class="button ghost" type="button" id="copyWebHandoff">Copy prompt</button>
+          <button class="button primary" type="button" id="openWebHandoff">Copy and open ChatGPT</button>
+        </div>
+        <p class="form-status" id="webHandoffStatus" role="status"></p>
+      </div>
+    </dialog>
+
+    <dialog id="checkpointDialog">
+      <div class="dialog-card checkpoint-card">
+        <div class="dialog-heading">
+          <div><h2>Import mobile progress</h2><p>Paste the checkpoint block returned by your ChatGPT or Claude conversation.</p></div>
+          <button class="icon-button" type="button" data-close-dialog="checkpointDialog" aria-label="Close">×</button>
+        </div>
+        <label for="checkpointInput">Coursepath checkpoint</label>
+        <textarea id="checkpointInput" rows="10" placeholder="[[COURSEPATH_CHECKPOINT]]&#10;{ ... }&#10;[[/COURSEPATH_CHECKPOINT]]" spellcheck="false"></textarea>
+        <div class="checkpoint-preview" id="checkpointPreview" hidden></div>
+        <p class="form-note">Nothing changes until you review the section statuses below and choose Apply checkpoint. Mastery requires written evidence of a correct retrieval or application answer.</p>
+        <div class="dialog-actions">
+          <button class="button ghost" type="button" id="reviewCheckpoint">Review checkpoint</button>
+          <button class="button primary" type="button" id="applyCheckpoint" disabled>Apply checkpoint</button>
+        </div>
+        <p class="form-status" id="checkpointStatus" role="status"></p>
       </div>
     </dialog>
 
@@ -156,6 +198,7 @@
     </dialog>
 
     <div class="toast" id="toast" role="status"></div>
+    <div class="visually-hidden" id="appStatus" role="status" aria-live="polite"></div>
     <script src="/static/vendor/mermaid.min.js"></script>
     <script src="/static/app.js"></script>
   </body>

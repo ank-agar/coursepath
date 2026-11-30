@@ -6,12 +6,13 @@ It keeps the durable state that individual study chats should not have to carry:
 
 - imported course readers indexed by PDF page;
 - non-linear progress with distinct in-progress, done, and mastered states;
-- resumable ChatGPT- and Claude-backed study chats with compact local handoffs;
+- resumable Codex- and Claude Code-backed study chats with compact local handoffs;
 - visible, editable teaching prompts and reusable teaching-style controls;
 - a Stop control for an active provider response;
 - research-paper prerequisite maps linked back to course pages;
 - standalone teaching chats for prerequisites outside the imported courses;
 - searchable, renameable, and archivable chats;
+- a portable handoff into real ChatGPT or Claude web chats for mobile continuation;
 - daily local snapshots of learning state;
 - automatic evening dark mode with a persistent sun/moon override.
 
@@ -49,9 +50,11 @@ python3 tracker.py serve --open
 ## Workflow
 
 1. Import a course reader. Coursepath uses the PDF table of contents to create a topic-aware course map when possible.
-2. Choose a section or page range, inspect the exact teaching prompt, and start a fresh ChatGPT or Claude study chat.
+2. Choose a section or page range, inspect the exact teaching prompt, and start a fresh local Codex or Claude Code study chat.
 3. Continue the conversation inside Coursepath. Teaching controls insert their exact instructions into the composer, provider sessions are resumable, and **Stop** terminates an active response.
 4. Import a research paper and run a prerequisite analysis. Coursepath shows a minimal page-level learning path across your courses, including dependency order and material not covered by them.
+
+Use **Continue on mobile** in a study-chat header to prepare a portable prompt and open a real ChatGPT or Claude website conversation. Press Send in the provider website to add that conversation to your account history so it appears on mobile. This is an explicit handoff rather than live synchronization: Coursepath cannot automatically see later website replies. When the mobile lesson is finished, ask for a Coursepath checkpoint and paste it into **Import checkpoint**; Coursepath previews every status change before applying it.
 
 Open **Accounts** to check whether Codex CLI and Claude Code are installed and signed in. The dashboard watches the shared local state, so updates written by a provider chat appear without restarting the app.
 

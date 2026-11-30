@@ -9,7 +9,10 @@ const state = {
   })(),
   threadQuery: "",
   view: { type: "home", id: null },
-  lastUpdated: null,
+  lastRevision: null,
+  webHandoff: null,
+  checkpointPreview: null,
+  offline: false,
 };
 
 const el = (id) => document.getElementById(id);
@@ -20,6 +23,8 @@ const paperDialog = el("paperDialog");
 const handoffDialog = el("handoffDialog");
 const storageDialog = el("storageDialog");
 const accountsDialog = el("accountsDialog");
+const webHandoffDialog = el("webHandoffDialog");
+const checkpointDialog = el("checkpointDialog");
 const appShell = el("appShell");
 let paperFlowResizeHandler = null;
 
@@ -389,8 +394,11 @@ function renderSidebar() {
   el("courseNav").innerHTML = courses.map((course) => `<button class="nav-item ${state.view.type === "course" && state.view.id === course.id ? "active" : ""}" data-course="${course.id}"><span>${escapeHtml(course.code)}</span><b>${course.metrics.coverage}%</b></button>`).join("") || `<span class="nav-item">No courses yet</span>`;
   el("paperNav").innerHTML = papers.map((paper) => `<button class="nav-item ${state.view.type === "paper" && state.view.id === paper.id ? "active" : ""}" data-paper="${paper.id}"><span>${escapeHtml(paper.title)}</span><b>${paper.status === "ready" ? "✓" : "…"}</b></button>`).join("") || `<span class="nav-item">No papers yet</span>`;
   const query = state.threadQuery.trim().toLowerCase();
-  const matches = (thread) => !query || thread.title.toLowerCase().includes(query);
-  const threadButton = (thread) => `<button class="nav-item ${state.view.type === "thread" && state.view.id === thread.id ? "active" : ""}" data-thread="${thread.id}"><span>${escapeHtml(thread.title)}</span><b class="thread-provider">${thread.provider === "claude" ? "A" : "◎"}</b></button>`;
+  const matches = (thread) => !query || [thread.title, ...(thread.messages || []).map((message) => message.text)].join(" ").toLowerCase().includes(query);
+  const threadButton = (thread) => {
+    const provider = thread.provider === "claude" ? "Claude Code" : "Codex";
+    return `<button class="nav-item ${state.view.type === "thread" && state.view.id === thread.id ? "active" : ""}" data-thread="${thread.id}"><span>${escapeHtml(thread.title)}</span><b class="thread-provider" title="${provider}" aria-label="${provider}">${thread.provider === "claude" ? "A" : "◎"}</b></button>`;
+  };
   const activeThreads = threads.filter((thread) => !thread.archived && matches(thread)).slice().reverse();
   const archivedThreads = threads.filter((thread) => thread.archived && matches(thread)).slice().reverse();
   el("threadNav").innerHTML = activeThreads.map(threadButton).join("") || `<span class="nav-empty">${query ? "No matching chats" : "No chats yet"}</span>`;
@@ -935,7 +943,7 @@ function bindMcqs() {
 }
 
 function renderThread(chatThread) {
-  const provider = chatThread.provider === "claude" ? "Claude" : "ChatGPT";
+  const provider = chatThread.provider === "claude" ? "Claude Code" : "Codex";
   const liveResponse = String(chatThread.streaming_response || "").trim();
   const status = chatThread.status === "running" ? (liveResponse ? "Responding…" : "Working…") : chatThread.status === "failed" ? "Needs attention" : "Ready";
   const activity = chatThread.activity || `${provider} is working…`;
@@ -964,10 +972,11 @@ function renderThread(chatThread) {
     <header class="thread-heading">
       <div class="thread-title-block">
         <h1 id="threadTitleDisplay">${escapeHtml(chatThread.title)}</h1>
-        <input class="thread-title-input" id="threadTitleInput" value="${escapeHtml(chatThread.title)}" maxlength="120" hidden />
+        <input class="thread-title-input" id="threadTitleInput" value="${escapeHtml(chatThread.title)}" maxlength="120" aria-label="Chat title" hidden />
         <p class="subtitle">${provider} · ${status}</p>
       </div>
       <div class="thread-heading-actions">
+        <button class="button ghost small" type="button" id="continueOnMobile" ${chatThread.status === "running" ? "disabled" : ""}>Continue on mobile</button>
         <button class="quiet-icon-button" type="button" id="renameThread" aria-label="Rename chat" title="Rename chat">✎</button>
         <button class="button ghost small" type="button" id="archiveThread" ${chatThread.status === "running" ? "disabled" : ""}>${chatThread.archived ? "Restore" : "Archive"}</button>
       </div>
@@ -980,12 +989,12 @@ function renderThread(chatThread) {
       </article>`).join("")}
       ${chatThread.status === "running" && liveResponse ? `<article class="chat-message assistant live-response"><div class="message-label">${provider} · live</div><div class="message-text">${renderMessageContent(liveResponse, `${chatThread.id}-live`)}</div></article>` : ""}
       ${chatThread.status === "running" ? `<div class="thinking"><span></span><span></span><span></span><span class="thinking-label">${escapeHtml(activity)}</span></div>` : ""}
-      ${chatThread.error ? `<div class="thread-error">${escapeHtml(chatThread.error)}</div>` : ""}
+      ${chatThread.error ? `<div class="thread-error" role="alert"><span>${escapeHtml(chatThread.error)}</span><button class="message-action" type="button" id="copyThreadError">Copy error</button></div>` : ""}
     </div>
     <button class="jump-latest" type="button" id="jumpToLatest" hidden>Latest</button>
     <div class="thread-composer-dock">
     <form class="chat-composer" id="chatComposer">
-      <div class="composer-style-panel" id="composerStylePanel" hidden>
+      <div class="composer-style-panel" id="composerStylePanel" role="region" aria-label="Teaching prompt controls" hidden>
         <div class="style-toolbar"><label for="threadStylePreset">Add teaching instructions</label><select id="threadStylePreset" aria-label="Teaching style preset"></select></div>
         <div class="style-chips" id="threadStyleChips"></div>
         <p class="style-note">These buttons edit the text below. You can type in it too.</p>
@@ -993,7 +1002,8 @@ function renderThread(chatThread) {
         <textarea class="prompt-preview compact" id="threadStylePrompt" rows="7" spellcheck="true"></textarea>
         <div class="style-actions"><button class="button small primary" type="button" id="insertTeachingPrompt">Add to message</button></div>
       </div>
-      <textarea id="chatInput" rows="1" placeholder="${chatThread.status === "running" ? "Write while ChatGPT responds…" : "Reply to continue…"}">${escapeHtml(savedDraft)}</textarea>
+      <label class="visually-hidden" for="chatInput">Message ${provider}</label>
+      <textarea id="chatInput" rows="1" placeholder="${chatThread.status === "running" ? `Write while ${provider} responds…` : "Reply to continue…"}">${escapeHtml(savedDraft)}</textarea>
       <div class="composer-footer">
         <button class="composer-style-toggle" type="button" id="toggleComposerStyle" aria-expanded="false" aria-controls="composerStylePanel">
           <span id="composerStyleLabel">Teaching prompt · ${activeStyleCount} on</span><span aria-hidden="true">⌄</span>
@@ -1056,6 +1066,13 @@ function renderThread(chatThread) {
   });
   const titleDisplay = el("threadTitleDisplay");
   const titleInput = el("threadTitleInput");
+  el("continueOnMobile").addEventListener("click", () => {
+    openWebHandoff(chatThread.id, chatThread.provider === "claude" ? "claude" : "chatgpt");
+  });
+  el("copyThreadError")?.addEventListener("click", async () => {
+    await navigator.clipboard.writeText(chatThread.error);
+    toast("Error copied");
+  });
   if (priorUi.renameOpen) {
     titleDisplay.hidden = true;
     titleInput.hidden = false;
@@ -1239,17 +1256,44 @@ function navigate(type, id = null) {
   main.scrollTo({ top: 0, behavior: "smooth" });
 }
 
+let stateLoadInFlight = null;
+
 async function loadState(silent = false) {
-  try {
-    const data = await request("/api/state");
-    const changed = data.updated_at !== state.lastUpdated;
-    state.data = data;
-    state.lastUpdated = data.updated_at;
-    el("syncLabel").textContent = `Synced ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
-    if (changed || !silent) render();
-  } catch (error) {
-    main.innerHTML = `<div class="empty-state"><h2>Coursepath could not load</h2><p>${escapeHtml(error.message)}</p></div>`;
+  if (stateLoadInFlight) {
+    if (silent) return stateLoadInFlight;
+    try { await stateLoadInFlight; }
+    catch { /* The explicit refresh below gets one clean retry. */ }
   }
+  const task = (async () => {
+    try {
+      const data = await request("/api/state");
+      const changeToken = data.revision ?? data.updated_at;
+      const changed = changeToken !== state.lastRevision;
+      state.data = data;
+      state.lastRevision = changeToken;
+      el("syncLabel").textContent = `Saved locally ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+      document.querySelector(".sync-indicator")?.classList.remove("reconnecting");
+      el("appStatus").textContent = state.offline ? "Coursepath reconnected." : "";
+      if (state.offline) toast("Coursepath reconnected");
+      state.offline = false;
+      if (changed || !silent) render();
+      return data;
+    } catch (error) {
+      el("syncLabel").textContent = "Reconnecting…";
+      document.querySelector(".sync-indicator")?.classList.add("reconnecting");
+      el("appStatus").textContent = "Coursepath is reconnecting to its local service.";
+      if (!state.data) {
+        main.innerHTML = `<div class="empty-state"><h2>Coursepath could not load</h2><p>${escapeHtml(error.message)}</p></div>`;
+      } else if (!state.offline) {
+        toast("Local service interrupted. Reconnecting…");
+      }
+      state.offline = true;
+      return null;
+    }
+  })();
+  stateLoadInFlight = task;
+  try { return await task; }
+  finally { if (stateLoadInFlight === task) stateLoadInFlight = null; }
 }
 
 async function prepareStudy(courseId, pages, sectionIds = []) {
@@ -1308,8 +1352,8 @@ function updateProviderButtons() {
   // unavailable instead of trapping the learner behind a disabled button.
   el("startChatGPT").disabled = chatgpt?.available === false;
   el("startClaude").disabled = claude?.available === false;
-  el("startChatGPT").title = chatgpt?.available === false ? "Install Codex CLI to use ChatGPT" : "";
-  el("startClaude").title = claude?.available === false ? "Install Claude Code to use Claude" : "";
+  el("startChatGPT").title = chatgpt?.available === false ? "Install Codex CLI to use Codex" : "";
+  el("startClaude").title = claude?.available === false ? "Install Claude Code to use Claude Code" : "";
 }
 
 async function loadProviders() {
@@ -1331,7 +1375,8 @@ function renderAccounts() {
     button.disabled = true;
     try {
       await request(`/api/providers/${button.dataset.connectProvider}/connect`, { method: "POST" });
-      toast("Finish signing in in your browser");
+      const provider = state.providers?.[button.dataset.connectProvider];
+      toast(`Finish connecting ${provider?.label || "the provider"} in your browser`);
       setTimeout(loadProviders, 2500);
     } catch (error) { toast(error.message); button.disabled = false; }
   }));
@@ -1356,6 +1401,134 @@ async function startProviderChat(provider) {
     toast(error.message);
     await loadProviders();
     updateProviderButtons();
+  }
+}
+
+function selectedWebTarget() {
+  return document.querySelector("[data-web-target][aria-pressed='true']")?.dataset.webTarget || "chatgpt";
+}
+
+function updateWebHandoffControls(target, result = state.webHandoff) {
+  document.querySelectorAll("[data-web-target]").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.webTarget === target));
+  });
+  const label = target === "claude" ? "Claude" : "ChatGPT";
+  el("openWebHandoff").textContent = `Copy and open ${label}`;
+  el("webHandoffCount").textContent = result ? `${result.char_count.toLocaleString()} characters` : "";
+  el("webHandoffWarning").hidden = !result?.truncated;
+}
+
+async function prepareWebHandoff(threadId, target) {
+  el("webHandoffStatus").textContent = `Preparing ${target === "claude" ? "Claude" : "ChatGPT"} handoff…`;
+  el("openWebHandoff").disabled = true;
+  el("copyWebHandoff").disabled = true;
+  try {
+    const result = await request(`/api/threads/${encodeURIComponent(threadId)}/web-handoff`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target }),
+    });
+    state.webHandoff = { ...result, threadId };
+    el("webHandoffPrompt").value = result.prompt;
+    el("webHandoffStatus").textContent = "Review the prompt, then open the provider and press Send there.";
+    updateWebHandoffControls(target, result);
+    el("openWebHandoff").disabled = false;
+    el("copyWebHandoff").disabled = false;
+  } catch (error) {
+    el("webHandoffStatus").textContent = error.message;
+  }
+}
+
+function openWebHandoff(threadId, target = "chatgpt") {
+  state.webHandoff = { threadId, target };
+  el("webHandoffPrompt").value = "";
+  updateWebHandoffControls(target, null);
+  webHandoffDialog.showModal();
+  prepareWebHandoff(threadId, target);
+}
+
+function externalHandoffUrl(target, prompt) {
+  const encoded = encodeURIComponent(prompt);
+  return target === "claude"
+    ? `claude://claude.ai/new?q=${encoded}`
+    : `https://chatgpt.com/?prompt=${encoded}`;
+}
+
+function openExternalUrl(url) {
+  if (window.webkit?.messageHandlers?.openExternal) {
+    window.webkit.messageHandlers.openExternal.postMessage(url);
+    return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
+function openCheckpointImport(threadId) {
+  state.checkpointPreview = null;
+  state.webHandoff = { ...(state.webHandoff || {}), threadId };
+  el("checkpointInput").value = "";
+  el("checkpointPreview").hidden = true;
+  el("checkpointPreview").innerHTML = "";
+  el("checkpointStatus").textContent = "";
+  el("applyCheckpoint").disabled = true;
+  checkpointDialog.showModal();
+  requestAnimationFrame(() => el("checkpointInput").focus());
+}
+
+function renderCheckpointPreview(checkpoint) {
+  const rows = checkpoint.sections.map((section) => `<div class="checkpoint-section-row">
+    <div><strong>${escapeHtml(section.title)}</strong><span>${escapeHtml(section.id)}</span>${section.mastery_evidence ? `<p>${escapeHtml(section.mastery_evidence)}</p>` : ""}</div>
+    <div class="checkpoint-status-change"><span>${escapeHtml(statusLabel(section.current_status))}</span><b aria-hidden="true">→</b><strong class="${escapeHtml(section.next_status)}">${escapeHtml(statusLabel(section.next_status))}</strong></div>
+  </div>`).join("");
+  el("checkpointPreview").innerHTML = `<div class="checkpoint-summary"><strong>${escapeHtml(checkpoint.course_code)} checkpoint</strong><p>${escapeHtml(checkpoint.summary)}</p></div>${rows || `<p class="form-note">This checkpoint does not change any section status.</p>`}`;
+  el("checkpointPreview").hidden = false;
+}
+
+async function reviewMobileCheckpoint() {
+  const threadId = state.webHandoff?.threadId;
+  const checkpoint = el("checkpointInput").value.trim();
+  if (!threadId || !checkpoint) {
+    el("checkpointStatus").textContent = "Paste a Coursepath checkpoint first.";
+    return;
+  }
+  el("reviewCheckpoint").disabled = true;
+  el("applyCheckpoint").disabled = true;
+  try {
+    const result = await request(`/api/threads/${encodeURIComponent(threadId)}/mobile-checkpoint/preview`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ checkpoint }),
+    });
+    state.checkpointPreview = { threadId, checkpoint, parsed: result.checkpoint };
+    renderCheckpointPreview(result.checkpoint);
+    el("checkpointStatus").textContent = "Review these changes carefully before applying them.";
+    el("applyCheckpoint").disabled = false;
+  } catch (error) {
+    state.checkpointPreview = null;
+    el("checkpointPreview").hidden = true;
+    el("checkpointStatus").textContent = error.message;
+  } finally {
+    el("reviewCheckpoint").disabled = false;
+  }
+}
+
+async function applyMobileCheckpoint() {
+  const preview = state.checkpointPreview;
+  if (!preview) return;
+  el("applyCheckpoint").disabled = true;
+  try {
+    await request(`/api/threads/${encodeURIComponent(preview.threadId)}/mobile-checkpoint/apply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ checkpoint: preview.checkpoint, confirmed: true }),
+    });
+    checkpointDialog.close();
+    webHandoffDialog.close();
+    state.checkpointPreview = null;
+    await loadState();
+    toast("Mobile progress imported");
+  } catch (error) {
+    el("checkpointStatus").textContent = error.message;
+    el("applyCheckpoint").disabled = false;
   }
 }
 
@@ -1390,6 +1563,51 @@ document.querySelectorAll("[data-view='home']").forEach((button) => button.addEv
 el("closeHandoff").addEventListener("click", () => handoffDialog.close());
 el("closeHandoffSecondary").addEventListener("click", () => handoffDialog.close());
 document.querySelectorAll("[data-close-dialog]").forEach((button) => button.addEventListener("click", () => el(button.dataset.closeDialog).close()));
+document.querySelectorAll("[data-web-target]").forEach((button) => button.addEventListener("click", () => {
+  if (!state.webHandoff) return;
+  state.webHandoff.target = button.dataset.webTarget;
+  updateWebHandoffControls(button.dataset.webTarget, {
+    ...state.webHandoff,
+    char_count: el("webHandoffPrompt").value.length,
+  });
+}));
+el("webHandoffPrompt").addEventListener("input", (event) => {
+  el("webHandoffCount").textContent = `${event.target.value.length.toLocaleString()} characters`;
+  el("webHandoffWarning").hidden = event.target.value.length <= 12_000;
+  if (event.target.value.length > 12_000) el("webHandoffWarning").textContent = "Long prompts may not fit in a provider link.";
+});
+el("importMobileCheckpoint").addEventListener("click", () => {
+  const threadId = state.webHandoff?.threadId;
+  if (!threadId) return;
+  webHandoffDialog.close();
+  openCheckpointImport(threadId);
+});
+el("reviewCheckpoint").addEventListener("click", reviewMobileCheckpoint);
+el("applyCheckpoint").addEventListener("click", applyMobileCheckpoint);
+el("checkpointInput").addEventListener("input", () => {
+  state.checkpointPreview = null;
+  el("checkpointPreview").hidden = true;
+  el("applyCheckpoint").disabled = true;
+  el("checkpointStatus").textContent = "";
+});
+el("copyWebHandoff").addEventListener("click", async () => {
+  const prompt = el("webHandoffPrompt").value.trim();
+  if (!prompt) return;
+  await navigator.clipboard.writeText(prompt);
+  toast("Mobile handoff copied");
+});
+el("openWebHandoff").addEventListener("click", async () => {
+  const prompt = el("webHandoffPrompt").value.trim();
+  if (!prompt) return;
+  const target = selectedWebTarget();
+  try {
+    await navigator.clipboard.writeText(prompt);
+    openExternalUrl(externalHandoffUrl(target, prompt));
+    el("webHandoffStatus").textContent = `Prompt copied. Press Send in ${target === "claude" ? "Claude" : "ChatGPT"} to create the mobile-synced chat.`;
+  } catch (error) {
+    el("webHandoffStatus").textContent = "Coursepath could not copy the handoff prompt.";
+  }
+});
 el("copyHandoff").addEventListener("click", async () => {
   await navigator.clipboard.writeText(el("launchPromptPreview").value);
   el("copyHandoff").textContent = "Copied";

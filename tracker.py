@@ -86,6 +86,7 @@ def now_iso() -> str:
 def empty_state() -> dict[str, Any]:
     return {
         "version": 1,
+        "revision": 0,
         "courses": [],
         "papers": [],
         "sessions": [],
@@ -147,6 +148,7 @@ def read_state() -> dict[str, Any]:
             return empty_state()
         state = json.loads(STATE_PATH.read_text(encoding="utf-8"))
         rebase_handoff_references(state)
+        state.setdefault("revision", 0)
         state.setdefault("threads", [])
         for chat_thread in state["threads"]:
             chat_thread.setdefault("teaching_style", default_teaching_style())
@@ -202,6 +204,7 @@ def ensure_layout_without_state_recursion() -> None:
 def write_state(state: dict[str, Any]) -> None:
     ensure_layout_without_state_recursion()
     with LOCK:
+        state["revision"] = int(state.get("revision", 0)) + 1
         state["updated_at"] = now_iso()
         temporary = STATE_PATH.with_suffix(".json.tmp")
         temporary.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -519,6 +522,10 @@ def find_thread(state: dict[str, Any], thread_id: str) -> dict[str, Any]:
     raise KeyError(f"Unknown chat: {thread_id}")
 
 
+def provider_name(provider: str) -> str:
+    return {"chatgpt": "Codex", "claude": "Claude Code"}.get(provider, provider.title())
+
+
 def find_provider_cli(provider: str) -> str | None:
     executable = {"chatgpt": "codex", "claude": "claude"}.get(provider)
     if not executable:
@@ -553,8 +560,8 @@ def provider_status() -> dict[str, Any]:
     providers["chatgpt"] = {
         "available": bool(codex),
         "connected": codex_connected,
-        "label": "ChatGPT",
-        "detail": "Uses your Codex subscription login",
+        "label": "Codex",
+        "detail": "Uses your ChatGPT account through the Codex CLI",
     }
 
     claude = find_provider_cli("claude")
@@ -578,8 +585,8 @@ def provider_status() -> dict[str, Any]:
     providers["claude"] = {
         "available": bool(claude),
         "connected": claude_connected,
-        "label": "Claude",
-        "detail": "Uses your Claude Code subscription login",
+        "label": "Claude Code",
+        "detail": "Uses your Claude account through Claude Code",
     }
     return providers
 
@@ -587,7 +594,7 @@ def provider_status() -> dict[str, Any]:
 def connect_provider(provider: str) -> None:
     cli = find_provider_cli(provider)
     if not cli:
-        raise ValueError(f"The {provider} command-line app is not installed")
+        raise ValueError(f"{provider_name(provider)} is not installed on this Mac")
     command = [cli, "login"] if provider == "chatgpt" else [cli, "auth", "login", "--claudeai"]
     log_path = STATE_DIR / f"{provider}-login.log"
     log_handle = log_path.open("a", encoding="utf-8")
@@ -630,7 +637,7 @@ def create_chat_thread(
 ) -> dict[str, Any]:
     status = provider_status().get(provider)
     if not status or not status["available"]:
-        raise ValueError(f"{provider.title()} is not installed on this Mac")
+        raise ValueError(f"{provider_name(provider)} is not installed on this Mac")
     if not status["connected"]:
         raise ValueError(f"Connect {status['label']} before starting a chat")
     if not prompt.strip():
@@ -652,7 +659,7 @@ def create_chat_thread(
         "status": "running",
         "active_turn_id": turn_id,
         "streaming_response": None,
-        "activity": "Starting ChatGPT…" if provider == "chatgpt" else "Starting Claude…",
+        "activity": f"Starting {provider_name(provider)}…",
         "turn_started_at": now_iso(),
         "error": None,
         "teaching_style": style,
@@ -722,7 +729,7 @@ def send_chat_message(
         chat_thread["status"] = "running"
         chat_thread["active_turn_id"] = turn_id
         chat_thread["streaming_response"] = None
-        chat_thread["activity"] = "Starting ChatGPT…" if chat_thread["provider"] == "chatgpt" else "Starting Claude…"
+        chat_thread["activity"] = f"Starting {provider_name(chat_thread['provider'])}…"
         chat_thread["turn_started_at"] = now_iso()
         chat_thread["error"] = None
         chat_thread["updated_at"] = now_iso()
@@ -777,6 +784,251 @@ def archive_chat_thread(thread_id: str, archived: bool) -> dict[str, Any]:
         return chat_thread
 
 
+def portable_message_text(value: Any) -> str:
+    text = str(value or "").strip()
+    text = re.sub(
+        r"^Start the prepared Coursepath[\s\S]*?(?=Teaching instructions:)",
+        "",
+        text,
+        count=1,
+    )
+    text = re.sub(r"`/(?:Users|private|var|tmp)/[^`\n]+`", "[local Coursepath file omitted]", text)
+    text = re.sub(r"/(?:Users|private|var|tmp)/\S+", "[local Coursepath file omitted]", text)
+    text = re.sub(r"[^.\n]*\bAGENTS\.md\b[^.\n]*\.?", "", text, flags=re.IGNORECASE)
+    return text
+
+
+def build_web_handoff(thread_id: str, target: str) -> dict[str, Any]:
+    if target not in {"chatgpt", "claude"}:
+        raise ValueError("Choose ChatGPT or Claude")
+    state = read_state()
+    chat_thread = find_thread(state, thread_id)
+    if chat_thread.get("status") == "running":
+        raise ValueError("Wait for the current response to finish or stop it before continuing on mobile")
+
+    course = None
+    if chat_thread.get("course_id"):
+        course = next(
+            (item for item in state.get("courses", []) if item.get("id") == chat_thread.get("course_id")),
+            None,
+        )
+    section_ids = [str(item) for item in chat_thread.get("assigned_section_ids", [])]
+    sections_by_id = {
+        str(section.get("id")): section for section in (course or {}).get("sections", [])
+    }
+    sections = [sections_by_id[item] for item in section_ids if item in sections_by_id]
+    section_lines = [
+        f"- {section['title']} (PDF pages {section['start_page']}–{section['end_page']}; section `{section['id']}`)"
+        for section in sections
+    ]
+    if not section_lines:
+        section_lines = ["- No course section is attached to this chat."]
+
+    recent_sessions = []
+    if course:
+        recent_sessions = [
+            session for session in state.get("sessions", [])
+            if session.get("course_id") == course.get("id")
+        ][-3:]
+    session_lines = [
+        f"- {portable_message_text(session.get('summary') or 'Prior Coursepath session')}"
+        for session in recent_sessions
+    ] or ["- No prior Coursepath session summaries are recorded."]
+
+    style = normalize_teaching_style(chat_thread.get("teaching_style"))
+    portable_teaching_features = {
+        **TEACHING_FEATURES,
+        "interactive_mcq": "Use clickable multiple-choice checks that reveal whether my answer is correct and explain why.",
+    }
+    teaching_lines = [
+        f"- {portable_teaching_features[feature]}"
+        for feature, enabled in style["features"].items()
+        if enabled
+    ]
+    if style.get("custom"):
+        teaching_lines.append(f"- {portable_message_text(style['custom'])}")
+    if not teaching_lines:
+        teaching_lines = ["- Use a clear, interactive teaching style and check my understanding."]
+
+    messages = [
+        ("Learner" if message.get("role") == "user" else "Tutor", portable_message_text(message.get("text")))
+        for message in chat_thread.get("messages", [])
+        if message.get("role") in {"user", "assistant"} and portable_message_text(message.get("text"))
+    ]
+    transcript_parts = [f"{role}:\n{text}" for role, text in messages]
+
+    course_line = (
+        f"{course.get('code') or course.get('id')} — {course.get('name')}"
+        if course else "Standalone Coursepath lesson"
+    )
+    prefix = f"""Continue this Coursepath lesson in a real web chat.
+
+This lesson began in a local {provider_name(str(chat_thread.get('provider') or 'chatgpt'))} session. Continue from the last unresolved question. Briefly establish what I already understand before adding new material; do not restart or repeat the entire lesson.
+
+## Learning context
+
+- Chat title: {chat_thread.get('title') or 'Study chat'}
+- Course: {course_line}
+- Assigned material:
+{chr(10).join(section_lines)}
+
+## Recent Coursepath progress
+
+{chr(10).join(session_lines)}
+
+## Teaching preferences
+
+{chr(10).join(teaching_lines)}
+
+## Important limitations
+
+- You cannot access the local Coursepath files or update Coursepath directly.
+- Use the transcript below as the source of truth for where we stopped.
+- If exact wording from an unquoted course page becomes necessary, ask me to attach the reader instead of inventing it.
+- When I ask to sync progress, return exactly one checkpoint block in this form:
+
+  [[COURSEPATH_CHECKPOINT]]
+  {{"course_id":"{chat_thread.get('course_id') or ''}","covered_section_ids":[],"mastered_section_ids":[],"mastery_evidence":{{}},"summary":""}}
+  [[/COURSEPATH_CHECKPOINT]]
+
+- Use only assigned section IDs listed above. Put a section in `mastered_section_ids` only if I answered substantive retrieval or application questions correctly, and describe that demonstration in `mastery_evidence` under the section ID. Exposure alone is not mastery.
+- Coursepath will show me a review screen before applying this checkpoint.
+
+## Coursepath transcript
+
+"""
+    suffix = "\n\nContinue from the last unresolved question now."
+    max_chars = 11_500
+    available = max(0, max_chars - len(prefix) - len(suffix))
+    full_transcript = "\n\n".join(transcript_parts)
+    truncated = len(full_transcript) > available
+    transcript = full_transcript
+    if truncated:
+        notice = "[Earlier transcript omitted to fit the provider handoff.]\n\n"
+        retained_parts: list[str] = []
+        retained_length = len(notice)
+        for part in reversed(transcript_parts):
+            extra = len(part) + (2 if retained_parts else 0)
+            if retained_length + extra > available:
+                break
+            retained_parts.append(part)
+            retained_length += extra
+        retained_parts.reverse()
+        if retained_parts:
+            transcript = notice + "\n\n".join(retained_parts)
+        else:
+            retained = max(0, available - len(notice))
+            newest = transcript_parts[-1] if transcript_parts else ""
+            transcript = notice + (newest[-retained:] if retained else "")
+    prompt = prefix + transcript + suffix
+    encoded = urllib.parse.quote(prompt, safe="")
+    if target == "chatgpt":
+        open_url = f"https://chatgpt.com/?prompt={encoded}"
+        target_label = "ChatGPT"
+    else:
+        open_url = f"claude://claude.ai/new?q={encoded}"
+        target_label = "Claude"
+    return {
+        "prompt": prompt,
+        "target": target,
+        "target_label": target_label,
+        "open_url": open_url,
+        "char_count": len(prompt),
+        "truncated": truncated,
+    }
+
+
+def checkpoint_section_ids(payload: dict[str, Any], field: str) -> list[str]:
+    values = payload.get(field, [])
+    if not isinstance(values, list) or not all(isinstance(item, str) for item in values):
+        raise ValueError(f"`{field}` must be a JSON list of section IDs")
+    return list(dict.fromkeys(item.strip() for item in values if item.strip()))
+
+
+def parse_mobile_checkpoint(thread_id: str, raw_text: str) -> dict[str, Any]:
+    state = read_state()
+    chat_thread = find_thread(state, thread_id)
+    course_id = str(chat_thread.get("course_id") or "")
+    if not course_id:
+        raise ValueError("This chat is not tied to a tracked course")
+    text = raw_text.strip()
+    match = re.search(
+        r"\[\[COURSEPATH_CHECKPOINT\]\]\s*([\s\S]*?)\s*\[\[/COURSEPATH_CHECKPOINT\]\]",
+        text,
+    )
+    if match:
+        text = match.group(1).strip()
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ValueError("Paste the complete Coursepath checkpoint JSON block") from error
+    if not isinstance(payload, dict):
+        raise ValueError("The Coursepath checkpoint must be a JSON object")
+    if str(payload.get("course_id") or "") != course_id:
+        raise ValueError(f"This checkpoint must use course_id `{course_id}`")
+
+    assigned_list = [str(item) for item in chat_thread.get("assigned_section_ids", [])]
+    assigned = set(assigned_list)
+    if not assigned:
+        raise ValueError("This chat has no assigned course sections to update")
+    covered = checkpoint_section_ids(payload, "covered_section_ids")
+    mastered = checkpoint_section_ids(payload, "mastered_section_ids")
+    unknown = (set(covered) | set(mastered)) - assigned
+    if unknown:
+        raise ValueError(f"The checkpoint includes unassigned sections: {', '.join(sorted(unknown))}")
+    evidence_raw = payload.get("mastery_evidence")
+    evidence = evidence_raw if isinstance(evidence_raw, dict) else {}
+    missing_evidence = [
+        section_id for section_id in mastered
+        if len(str(evidence.get(section_id) or "").strip()) < 12
+    ]
+    if missing_evidence:
+        raise ValueError(
+            "Mastery needs evidence of correct retrieval or application for: "
+            + ", ".join(missing_evidence)
+        )
+    summary = str(payload.get("summary") or "").strip()
+    if len(summary) < 8:
+        raise ValueError("The checkpoint needs a short session summary")
+
+    course = find_course(state, course_id)
+    sections_by_id = {str(section["id"]): section for section in course["sections"]}
+    section_rows = []
+    assigned_order = {section_id: index for index, section_id in enumerate(assigned_list)}
+    for section_id in sorted(set(covered) | set(mastered), key=lambda item: assigned_order.get(item, 0)):
+        section = sections_by_id[section_id]
+        next_status = "mastered" if section_id in mastered else "covered"
+        section_rows.append({
+            "id": section_id,
+            "title": section["title"],
+            "current_status": section["status"],
+            "next_status": next_status,
+            "mastery_evidence": str(evidence.get(section_id) or "").strip(),
+        })
+    return {
+        "course_id": course_id,
+        "course_code": course.get("code") or course_id,
+        "covered_section_ids": covered,
+        "mastered_section_ids": mastered,
+        "summary": summary,
+        "sections": section_rows,
+    }
+
+
+def apply_mobile_checkpoint(thread_id: str, raw_text: str) -> dict[str, Any]:
+    checkpoint = parse_mobile_checkpoint(thread_id, raw_text)
+    covered = list(dict.fromkeys(
+        checkpoint["covered_section_ids"] + checkpoint["mastered_section_ids"]
+    ))
+    session = record_session(
+        checkpoint["course_id"],
+        covered,
+        checkpoint["mastered_section_ids"],
+        f"Mobile continuation: {checkpoint['summary']}",
+    )
+    return {"checkpoint": checkpoint, "session": session}
+
+
 def terminate_process(process: subprocess.Popen[str]) -> None:
     if process.poll() is not None:
         return
@@ -798,15 +1050,24 @@ def stop_chat_thread(thread_id: str) -> dict[str, Any]:
             process = ACTIVE_PROCESSES.get(turn_id)
         if process is not None:
             terminate_process(process)
+        partial_response = str(chat_thread.get("streaming_response") or "").strip()
         chat_thread["status"] = "idle"
         chat_thread["active_turn_id"] = None
         chat_thread["streaming_response"] = None
         chat_thread["activity"] = None
         chat_thread["turn_started_at"] = None
         chat_thread["error"] = None
-        chat_thread["messages"].append(
-            {"role": "system", "text": "Response stopped.", "created_at": now_iso()}
-        )
+        if partial_response:
+            chat_thread["messages"].append({
+                "role": "assistant",
+                "text": partial_response + "\n\n_Response stopped before completion._",
+                "created_at": now_iso(),
+                "incomplete": True,
+            })
+        else:
+            chat_thread["messages"].append(
+                {"role": "system", "text": "Response stopped.", "created_at": now_iso()}
+            )
         chat_thread["updated_at"] = now_iso()
         write_state(state)
         return chat_thread
@@ -877,6 +1138,14 @@ def run_provider_turn(thread_id: str, prompt: str, first_turn: bool, turn_id: st
             current = find_thread(state, thread_id)
             if current.get("active_turn_id") != turn_id or current.get("status") != "running":
                 return
+            partial_response = str(current.get("streaming_response") or "").strip()
+            if partial_response:
+                current["messages"].append({
+                    "role": "assistant",
+                    "text": partial_response + "\n\n_Response interrupted before completion._",
+                    "created_at": now_iso(),
+                    "incomplete": True,
+                })
             current["status"] = "failed"
             current["active_turn_id"] = None
             current["streaming_response"] = None
@@ -1066,11 +1335,11 @@ def run_claude_turn(
     command.append(prompt)
     returncode, stdout, stderr = run_active_process(command, turn_id)
     if returncode != 0:
-        raise RuntimeError(stderr.strip() or "Claude could not complete this turn")
+        raise RuntimeError(stderr.strip() or "Claude Code could not complete this turn")
     try:
         payload = json.loads(stdout)
     except json.JSONDecodeError as error:
-        raise RuntimeError("Claude returned an unreadable response") from error
+        raise RuntimeError("Claude Code returned an unreadable response") from error
     actual_session = str(payload.get("session_id") or session_id)
     response = payload.get("result")
     return actual_session, response if isinstance(response, str) else ""
@@ -1605,6 +1874,26 @@ class CoursepathHandler(BaseHTTPRequestHandler):
                     urllib.parse.unquote(match.group(1)), bool(payload.get("archived", True))
                 )
                 self.send_json({"thread": chat_thread})
+                return
+            match = re.fullmatch(r"/api/threads/([^/]+)/web-handoff", path)
+            if match:
+                payload = self.read_json()
+                result = build_web_handoff(
+                    urllib.parse.unquote(match.group(1)), str(payload.get("target", "chatgpt"))
+                )
+                self.send_json(result, 201)
+                return
+            match = re.fullmatch(r"/api/threads/([^/]+)/mobile-checkpoint/(preview|apply)", path)
+            if match:
+                payload = self.read_json()
+                thread_id = urllib.parse.unquote(match.group(1))
+                checkpoint_text = str(payload.get("checkpoint", ""))
+                if match.group(2) == "preview":
+                    self.send_json({"checkpoint": parse_mobile_checkpoint(thread_id, checkpoint_text)})
+                else:
+                    if payload.get("confirmed") is not True:
+                        raise ValueError("Confirm the reviewed checkpoint before applying it")
+                    self.send_json(apply_mobile_checkpoint(thread_id, checkpoint_text), 201)
                 return
             match = re.fullmatch(r"/api/courses/([^/]+)/sections/([^/]+)", path)
             if match:
