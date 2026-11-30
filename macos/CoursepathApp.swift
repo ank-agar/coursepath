@@ -56,7 +56,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         editItem.submenu = editMenu
         mainMenu.addItem(editItem)
 
+        let viewItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "View")
+        viewMenu.addItem(withTitle: "Zoom In", action: #selector(zoomInLearningPane(_:)), keyEquivalent: "+")
+        viewMenu.addItem(withTitle: "Zoom Out", action: #selector(zoomOutLearningPane(_:)), keyEquivalent: "-")
+        viewMenu.addItem(NSMenuItem.separator())
+        viewMenu.addItem(withTitle: "Actual Size", action: #selector(resetLearningPaneZoom(_:)), keyEquivalent: "0")
+        viewItem.submenu = viewMenu
+        mainMenu.addItem(viewItem)
+
         NSApp.mainMenu = mainMenu
+    }
+
+    @objc private func zoomInLearningPane(_ sender: Any?) {
+        webView?.evaluateJavaScript("window.coursepathAdjustLearningZoom?.(1)")
+    }
+
+    @objc private func zoomOutLearningPane(_ sender: Any?) {
+        webView?.evaluateJavaScript("window.coursepathAdjustLearningZoom?.(-1)")
+    }
+
+    @objc private func resetLearningPaneZoom(_ sender: Any?) {
+        webView?.evaluateJavaScript("window.coursepathResetLearningZoom?.()")
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

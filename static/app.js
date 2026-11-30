@@ -18,6 +18,42 @@ const storageDialog = el("storageDialog");
 const accountsDialog = el("accountsDialog");
 let paperFlowResizeHandler = null;
 
+const LEARNING_ZOOM_KEY = "coursepath-learning-pane-zoom";
+const LEARNING_ZOOM_MIN = .8;
+const LEARNING_ZOOM_MAX = 1.6;
+const LEARNING_ZOOM_STEP = .1;
+let learningPaneZoom = 1;
+
+function clampLearningPaneZoom(value) {
+  return Math.min(LEARNING_ZOOM_MAX, Math.max(LEARNING_ZOOM_MIN, Math.round(Number(value) * 10) / 10));
+}
+
+function applyLearningPaneZoom(value, persist = true) {
+  learningPaneZoom = clampLearningPaneZoom(value);
+  main.style.zoom = String(learningPaneZoom);
+  main.style.width = `${100 / learningPaneZoom}%`;
+  main.style.height = `${100 / learningPaneZoom}%`;
+  main.setAttribute("aria-label", `Learning pane, ${Math.round(learningPaneZoom * 100)}% zoom`);
+  if (persist) {
+    try { localStorage.setItem(LEARNING_ZOOM_KEY, String(learningPaneZoom)); }
+    catch { /* Zoom should still work when local storage is unavailable. */ }
+  }
+  requestAnimationFrame(() => paperFlowResizeHandler?.());
+}
+
+function initializeLearningPaneZoom() {
+  try {
+    const saved = Number(localStorage.getItem(LEARNING_ZOOM_KEY));
+    if (Number.isFinite(saved) && saved > 0) learningPaneZoom = saved;
+  } catch { /* Use actual size. */ }
+  applyLearningPaneZoom(learningPaneZoom, false);
+}
+
+window.coursepathAdjustLearningZoom = (direction) => {
+  applyLearningPaneZoom(learningPaneZoom + Math.sign(Number(direction) || 0) * LEARNING_ZOOM_STEP);
+};
+window.coursepathResetLearningZoom = () => applyLearningPaneZoom(1);
+
 const SIDEBAR_WIDTH_KEY = "coursepath-sidebar-width";
 const SIDEBAR_DEFAULT_WIDTH = 230;
 const SIDEBAR_MIN_WIDTH = 190;
@@ -1073,12 +1109,35 @@ async function prepareStudy(courseId, pages, sectionIds = []) {
     const result = await request("/api/sessions/prepare", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ course_id: courseId, pages, include_review: true, section_ids: sectionIds }) });
     const course = state.data.courses.find((item) => item.id === courseId);
     showHandoff(result.prompt, "Study chat ready", {
-      title: `${course?.code || courseId} study`,
+      title: studyChatTitle(course, result.sections),
       course_id: courseId,
       section_ids: result.sections.map((section) => section.id),
     });
     await loadState(true);
   } catch (error) { toast(error.message); }
+}
+
+function studyChatTitle(course, sections = []) {
+  const code = course?.code || course?.id || "Course";
+  const assigned = Array.isArray(sections) ? sections : [];
+  const lectureNumbers = assigned.map((section) => {
+    const match = String(section?.title || "").match(/^\s*(?:lecture|lec\.?)[\s#-]*(\d+)/i);
+    return match ? Number(match[1]) : null;
+  });
+  if (lectureNumbers.length && lectureNumbers.every(Number.isFinite)) {
+    const ordered = [...lectureNumbers].sort((a, b) => a - b);
+    const consecutive = ordered.every((value, index) => index === 0 || value === ordered[index - 1] + 1);
+    if (ordered.length === 1) return `${code} · Lecture ${ordered[0]}`;
+    if (consecutive) return `${code} · Lectures ${ordered[0]}–${ordered[ordered.length - 1]}`;
+  }
+  const starts = assigned.map((section) => Number(section?.start_page)).filter(Number.isFinite);
+  const ends = assigned.map((section) => Number(section?.end_page)).filter(Number.isFinite);
+  if (starts.length && ends.length) {
+    const start = Math.min(...starts);
+    const end = Math.max(...ends);
+    return start === end ? `${code} · p${start}` : `${code} · p${start}–${end}`;
+  }
+  return `${code} study`;
 }
 
 function showHandoff(prompt, title = "Ready for Codex", metadata = {}) {
@@ -1255,6 +1314,7 @@ el("paperForm").addEventListener("submit", async (event) => {
 });
 
 initializeSidebarResizer();
+initializeLearningPaneZoom();
 loadState();
 loadProviders();
 setInterval(() => loadState(true), 2000);

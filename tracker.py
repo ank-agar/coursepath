@@ -94,6 +94,42 @@ def empty_state() -> dict[str, Any]:
     }
 
 
+def inferred_study_thread_title(state: dict[str, Any], chat_thread: dict[str, Any]) -> str | None:
+    course_id = chat_thread.get("course_id")
+    section_ids = [str(item) for item in chat_thread.get("assigned_section_ids", [])]
+    if not course_id or not section_ids:
+        return None
+    course = next((item for item in state.get("courses", []) if item.get("id") == course_id), None)
+    if not course:
+        return None
+    code = str(course.get("code") or course_id)
+    if chat_thread.get("title") not in {"Study chat", f"{code} study"}:
+        return None
+    sections_by_id = {str(section.get("id")): section for section in course.get("sections", [])}
+    sections = [sections_by_id[section_id] for section_id in section_ids if section_id in sections_by_id]
+    if len(sections) != len(section_ids):
+        return None
+    lecture_numbers: list[int] = []
+    for section in sections:
+        match = re.match(r"\s*(?:lecture|lec\.?)\s*[#-]?\s*(\d+)", str(section.get("title", "")), re.IGNORECASE)
+        if not match:
+            lecture_numbers = []
+            break
+        lecture_numbers.append(int(match.group(1)))
+    if lecture_numbers:
+        ordered = sorted(lecture_numbers)
+        if len(ordered) == 1:
+            return f"{code} · Lecture {ordered[0]}"
+        if all(value == ordered[index - 1] + 1 for index, value in enumerate(ordered[1:], start=1)):
+            return f"{code} · Lectures {ordered[0]}–{ordered[-1]}"
+    starts = [int(section["start_page"]) for section in sections if section.get("start_page") is not None]
+    ends = [int(section["end_page"]) for section in sections if section.get("end_page") is not None]
+    if len(starts) != len(sections) or len(ends) != len(sections):
+        return None
+    start, end = min(starts), max(ends)
+    return f"{code} · p{start}" if start == end else f"{code} · p{start}–{end}"
+
+
 def ensure_layout() -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     MATERIALS_DIR.mkdir(parents=True, exist_ok=True)
@@ -122,6 +158,9 @@ def read_state() -> dict[str, Any]:
             chat_thread.setdefault("streaming_response", None)
             chat_thread.setdefault("activity", None)
             chat_thread.setdefault("turn_started_at", None)
+            inferred_title = inferred_study_thread_title(state, chat_thread)
+            if inferred_title:
+                chat_thread["title"] = inferred_title
         return state
 
 
