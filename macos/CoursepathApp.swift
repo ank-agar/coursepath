@@ -181,18 +181,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     private func connectToCoursepath() {
-        healthCheck { [weak self] available in
+        healthCheck { [weak self] available, staleLocalHelper in
             guard let self else { return }
             if available {
                 self.loadDashboard()
             } else {
-                do {
-                    try self.startServer()
-                    self.waitForServer(attemptsRemaining: 60)
-                } catch {
-                    self.showStartupError(error.localizedDescription)
+                let launch = {
+                    do {
+                        try self.startServer()
+                        self.waitForServer(attemptsRemaining: 60)
+                    } catch {
+                        self.showStartupError(error.localizedDescription)
+                    }
+                }
+                if staleLocalHelper {
+                    self.stopStaleLocalHelper()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: launch)
+                } else {
+                    launch()
                 }
             }
+        }
+    }
+
+    private func stopStaleLocalHelper() {
+        let lookup = Process()
+        let output = Pipe()
+        lookup.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        lookup.arguments = ["-nP", "-iTCP:8765", "-sTCP:LISTEN", "-t"]
+        lookup.standardOutput = output
+        guard (try? lookup.run()) != nil else { return }
+        lookup.waitUntilExit()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        let processIDs = String(data: data, encoding: .utf8)?
+            .split(whereSeparator: \.isNewline)
+            .compactMap { Int32($0) } ?? []
+        for processID in processIDs {
+            let terminate = Process()
+            terminate.executableURL = URL(fileURLWithPath: "/bin/kill")
+            terminate.arguments = ["-TERM", String(processID)]
+            try? terminate.run()
+            terminate.waitUntilExit()
         }
     }
 
@@ -436,17 +465,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
 
-    private func healthCheck(completion: @escaping (Bool) -> Void) {
+    private func healthCheck(completion: @escaping (Bool, Bool) -> Void) {
         var request = URLRequest(url: serviceURL.appendingPathComponent("api/health"))
         request.timeoutInterval = 0.5
-        URLSession.shared.dataTask(with: request) { _, response, _ in
-            let available = (response as? HTTPURLResponse)?.statusCode == 200
-            DispatchQueue.main.async { completion(available) }
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            let responded = (response as? HTTPURLResponse)?.statusCode == 200
+            let payload = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            let expectedVersion = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")
+            let runtimeVersion = payload?["runtime_version"] as? Int
+            let root = payload?["root"] as? String
+            let expectedRoot = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+                .first?.appendingPathComponent("Coursepath", isDirectory: true).path
+            let available = responded && runtimeVersion == expectedVersion
+            let staleLocalHelper = responded && !available && root == expectedRoot
+            DispatchQueue.main.async { completion(available, staleLocalHelper) }
         }.resume()
     }
 
     private func waitForServer(attemptsRemaining: Int) {
-        healthCheck { [weak self] available in
+        healthCheck { [weak self] available, _ in
             guard let self else { return }
             if available {
                 self.loadDashboard()

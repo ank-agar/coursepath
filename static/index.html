@@ -134,10 +134,10 @@
       </div>
     </dialog>
 
-    <dialog id="webHandoffDialog">
+    <dialog id="webHandoffDialog" aria-labelledby="webHandoffTitle">
       <div class="dialog-card web-handoff-card">
         <div class="dialog-heading">
-          <div><h2>Continue on mobile</h2><p>Move this lesson into a real provider chat that appears in your account history.</p></div>
+          <div><h2 id="webHandoffTitle">Continue on mobile</h2><p>Move this lesson into a real provider chat that appears in your account history.</p></div>
           <button class="icon-button" type="button" data-close-dialog="webHandoffDialog" aria-label="Close">×</button>
         </div>
         <div class="web-handoff-choice" role="group" aria-label="Mobile chat provider">
@@ -147,8 +147,8 @@
         <p class="web-handoff-explanation">Coursepath will prepare a portable prompt without local file paths. Review it here, then open the provider and press Send. That new conversation will sync to the provider’s mobile app.</p>
         <label class="prompt-preview-label" for="webHandoffPrompt">Prompt to paste into the web chat</label>
         <textarea class="prompt-preview web-handoff-prompt" id="webHandoffPrompt" rows="14" spellcheck="true"></textarea>
-        <div class="web-handoff-meta"><span id="webHandoffCount"></span><span id="webHandoffWarning" hidden>Earlier transcript was shortened to fit.</span></div>
-        <p class="form-note">Coursepath cannot see later replies from the website automatically. Ask the web chat for a Coursepath checkpoint when you finish.</p>
+        <div class="web-handoff-meta"><span id="webHandoffCount"></span><span><span id="webHandoffTruncatedWarning" hidden>Earlier transcript was shortened to fit.</span><span id="webHandoffLengthWarning" hidden>This edited prompt may not fit in a provider link.</span></span></div>
+        <p class="form-note" id="webHandoffCheckpointNote">Coursepath cannot see later replies from the website automatically. Ask the web chat for a Coursepath checkpoint when you finish.</p>
         <div class="dialog-actions">
           <button class="button ghost" type="button" id="importMobileCheckpoint">Import checkpoint</button>
           <button class="button ghost" type="button" id="copyWebHandoff">Copy prompt</button>
@@ -158,10 +158,10 @@
       </div>
     </dialog>
 
-    <dialog id="checkpointDialog">
+    <dialog id="checkpointDialog" aria-labelledby="checkpointTitle">
       <div class="dialog-card checkpoint-card">
         <div class="dialog-heading">
-          <div><h2>Import mobile progress</h2><p>Paste the checkpoint block returned by your ChatGPT or Claude conversation.</p></div>
+          <div><h2 id="checkpointTitle">Import mobile progress</h2><p>Paste the checkpoint block returned by your ChatGPT or Claude conversation.</p></div>
           <button class="icon-button" type="button" data-close-dialog="checkpointDialog" aria-label="Close">×</button>
         </div>
         <label for="checkpointInput">Coursepath checkpoint</label>

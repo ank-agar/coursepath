@@ -13,6 +13,7 @@ MACOS_DIR="$CONTENTS/MacOS"
 RESOURCES="$CONTENTS/Resources"
 RUNTIME_SEED="$RESOURCES/runtime"
 ICON_WORK="$(mktemp -d /tmp/coursepath-icon.XXXXXX)"
+trap 'rm -rf "$ICON_WORK"' EXIT
 
 mkdir -p "$MACOS_DIR" "$RESOURCES" "$ICON_WORK/Coursepath.iconset"
 

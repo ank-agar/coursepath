@@ -1070,8 +1070,10 @@ function renderThread(chatThread) {
     openWebHandoff(chatThread.id, chatThread.provider === "claude" ? "claude" : "chatgpt");
   });
   el("copyThreadError")?.addEventListener("click", async () => {
-    await navigator.clipboard.writeText(chatThread.error);
-    toast("Error copied");
+    try {
+      await navigator.clipboard.writeText(chatThread.error);
+      toast("Error copied");
+    } catch { toast("Could not copy the error"); }
   });
   if (priorUi.renameOpen) {
     titleDisplay.hidden = true;
@@ -1415,10 +1417,12 @@ function updateWebHandoffControls(target, result = state.webHandoff) {
   const label = target === "claude" ? "Claude" : "ChatGPT";
   el("openWebHandoff").textContent = `Copy and open ${label}`;
   el("webHandoffCount").textContent = result ? `${result.char_count.toLocaleString()} characters` : "";
-  el("webHandoffWarning").hidden = !result?.truncated;
+  el("webHandoffTruncatedWarning").hidden = !result?.truncated;
+  el("webHandoffLengthWarning").hidden = true;
 }
 
 async function prepareWebHandoff(threadId, target) {
+  state.webHandoff = { ...(state.webHandoff || {}), threadId, target, failed: false };
   el("webHandoffStatus").textContent = `Preparing ${target === "claude" ? "Claude" : "ChatGPT"} handoff…`;
   el("openWebHandoff").disabled = true;
   el("copyWebHandoff").disabled = true;
@@ -1432,10 +1436,17 @@ async function prepareWebHandoff(threadId, target) {
     el("webHandoffPrompt").value = result.prompt;
     el("webHandoffStatus").textContent = "Review the prompt, then open the provider and press Send there.";
     updateWebHandoffControls(target, result);
+    el("importMobileCheckpoint").hidden = !result.checkpoint_available;
+    el("webHandoffCheckpointNote").textContent = result.checkpoint_available
+      ? "Coursepath cannot see later replies from the website automatically. Ask the web chat for a Coursepath checkpoint when you finish."
+      : "This standalone lesson does not change tracked course progress, so there is no checkpoint to import.";
     el("openWebHandoff").disabled = false;
     el("copyWebHandoff").disabled = false;
   } catch (error) {
+    state.webHandoff = { ...(state.webHandoff || {}), threadId, target, failed: true };
     el("webHandoffStatus").textContent = error.message;
+    el("openWebHandoff").textContent = "Try again";
+    el("openWebHandoff").disabled = false;
   }
 }
 
@@ -1573,8 +1584,7 @@ document.querySelectorAll("[data-web-target]").forEach((button) => button.addEve
 }));
 el("webHandoffPrompt").addEventListener("input", (event) => {
   el("webHandoffCount").textContent = `${event.target.value.length.toLocaleString()} characters`;
-  el("webHandoffWarning").hidden = event.target.value.length <= 12_000;
-  if (event.target.value.length > 12_000) el("webHandoffWarning").textContent = "Long prompts may not fit in a provider link.";
+  el("webHandoffLengthWarning").hidden = encodeURIComponent(event.target.value).length <= 13_000;
 });
 el("importMobileCheckpoint").addEventListener("click", () => {
   const threadId = state.webHandoff?.threadId;
@@ -1593,20 +1603,28 @@ el("checkpointInput").addEventListener("input", () => {
 el("copyWebHandoff").addEventListener("click", async () => {
   const prompt = el("webHandoffPrompt").value.trim();
   if (!prompt) return;
-  await navigator.clipboard.writeText(prompt);
-  toast("Mobile handoff copied");
+  try {
+    await navigator.clipboard.writeText(prompt);
+    toast("Mobile handoff copied");
+  } catch { toast("Could not copy the handoff"); }
 });
 el("openWebHandoff").addEventListener("click", async () => {
+  if (state.webHandoff?.failed) {
+    prepareWebHandoff(state.webHandoff.threadId, selectedWebTarget());
+    return;
+  }
   const prompt = el("webHandoffPrompt").value.trim();
   if (!prompt) return;
   const target = selectedWebTarget();
+  let copied = false;
   try {
     await navigator.clipboard.writeText(prompt);
-    openExternalUrl(externalHandoffUrl(target, prompt));
-    el("webHandoffStatus").textContent = `Prompt copied. Press Send in ${target === "claude" ? "Claude" : "ChatGPT"} to create the mobile-synced chat.`;
-  } catch (error) {
-    el("webHandoffStatus").textContent = "Coursepath could not copy the handoff prompt.";
-  }
+    copied = true;
+  } catch { /* The editable prompt remains available for manual copying. */ }
+  openExternalUrl(externalHandoffUrl(target, prompt));
+  el("webHandoffStatus").textContent = copied
+    ? `Prompt copied. Press Send in ${target === "claude" ? "Claude" : "ChatGPT"} to create the mobile-synced chat.`
+    : `Opened ${target === "claude" ? "Claude" : "ChatGPT"}, but copying failed. Copy the prompt manually from the box.`;
 });
 el("copyHandoff").addEventListener("click", async () => {
   await navigator.clipboard.writeText(el("launchPromptPreview").value);

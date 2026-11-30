@@ -48,6 +48,7 @@ PROCESS_LOCK = threading.RLock()
 ACTIVE_PROCESSES: dict[str, subprocess.Popen[str]] = {}
 CANCELLED_TURNS: set[str] = set()
 VALID_STATUSES = {"unstarted", "studying", "covered", "mastered"}
+RUNTIME_VERSION = 30
 
 TEACHING_FEATURES = {
     "foundations": "Teach from the conceptual basics upward so nothing feels like a leap. Briefly review relevant material Coursepath shows the learner has already covered or mastered, then use it as the base for what comes next.",
@@ -204,7 +205,13 @@ def ensure_layout_without_state_recursion() -> None:
 def write_state(state: dict[str, Any]) -> None:
     ensure_layout_without_state_recursion()
     with LOCK:
-        state["revision"] = int(state.get("revision", 0)) + 1
+        disk_revision = 0
+        if STATE_PATH.exists():
+            try:
+                disk_revision = int(json.loads(STATE_PATH.read_text(encoding="utf-8")).get("revision", 0))
+            except (OSError, ValueError, json.JSONDecodeError):
+                disk_revision = 0
+        state["revision"] = max(int(state.get("revision", 0)), disk_revision) + 1
         state["updated_at"] = now_iso()
         temporary = STATE_PATH.with_suffix(".json.tmp")
         temporary.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -792,8 +799,9 @@ def portable_message_text(value: Any) -> str:
         text,
         count=1,
     )
-    text = re.sub(r"`/(?:Users|private|var|tmp)/[^`\n]+`", "[local Coursepath file omitted]", text)
-    text = re.sub(r"/(?:Users|private|var|tmp)/\S+", "[local Coursepath file omitted]", text)
+    text = re.sub(r"`(?:file://)?/(?:Users|Volumes|private|var|tmp)/[^`\n]+`", "[local Coursepath file omitted]", text)
+    text = re.sub(r"(?:file://)?/(?:Users|Volumes|private|var|tmp)/\S+", "[local Coursepath file omitted]", text)
+    text = re.sub(r"\b[A-Za-z]:\\(?:Users\\)?[^\n`]+", "[local Coursepath file omitted]", text)
     text = re.sub(r"[^.\n]*\bAGENTS\.md\b[^.\n]*\.?", "", text, flags=re.IGNORECASE)
     return text
 
@@ -818,7 +826,7 @@ def build_web_handoff(thread_id: str, target: str) -> dict[str, Any]:
     }
     sections = [sections_by_id[item] for item in section_ids if item in sections_by_id]
     section_lines = [
-        f"- {section['title']} (PDF pages {section['start_page']}–{section['end_page']}; section `{section['id']}`)"
+        f"- {portable_message_text(section['title'])} (PDF pages {section['start_page']}–{section['end_page']}; section `{section['id']}`)"
         for section in sections
     ]
     if not section_lines:
@@ -858,16 +866,28 @@ def build_web_handoff(thread_id: str, target: str) -> dict[str, Any]:
     transcript_parts = [f"{role}:\n{text}" for role, text in messages]
 
     course_line = (
-        f"{course.get('code') or course.get('id')} — {course.get('name')}"
+        f"{portable_message_text(course.get('code') or course.get('id'))} — {portable_message_text(course.get('name'))}"
         if course else "Standalone Coursepath lesson"
     )
+    checkpoint_available = bool(chat_thread.get("course_id"))
+    if checkpoint_available:
+        checkpoint_guidance = f"""- When I ask to sync progress, return exactly one checkpoint block in this form:
+
+  [[COURSEPATH_CHECKPOINT]]
+  {{"course_id":"{chat_thread.get('course_id')}","covered_section_ids":[],"mastered_section_ids":[],"mastery_evidence":{{}},"summary":""}}
+  [[/COURSEPATH_CHECKPOINT]]
+
+- Use only assigned section IDs listed above. Put a section in `mastered_section_ids` only if I answered substantive retrieval or application questions correctly, and describe that demonstration in `mastery_evidence` under the section ID. Exposure alone is not mastery.
+- Coursepath will show me a review screen before applying this checkpoint."""
+    else:
+        checkpoint_guidance = "- This standalone lesson does not change tracked course progress, so do not return a Coursepath checkpoint."
     prefix = f"""Continue this Coursepath lesson in a real web chat.
 
 This lesson began in a local {provider_name(str(chat_thread.get('provider') or 'chatgpt'))} session. Continue from the last unresolved question. Briefly establish what I already understand before adding new material; do not restart or repeat the entire lesson.
 
 ## Learning context
 
-- Chat title: {chat_thread.get('title') or 'Study chat'}
+- Chat title: {portable_message_text(chat_thread.get('title') or 'Study chat')}
 - Course: {course_line}
 - Assigned material:
 {chr(10).join(section_lines)}
@@ -885,42 +905,47 @@ This lesson began in a local {provider_name(str(chat_thread.get('provider') or '
 - You cannot access the local Coursepath files or update Coursepath directly.
 - Use the transcript below as the source of truth for where we stopped.
 - If exact wording from an unquoted course page becomes necessary, ask me to attach the reader instead of inventing it.
-- When I ask to sync progress, return exactly one checkpoint block in this form:
-
-  [[COURSEPATH_CHECKPOINT]]
-  {{"course_id":"{chat_thread.get('course_id') or ''}","covered_section_ids":[],"mastered_section_ids":[],"mastery_evidence":{{}},"summary":""}}
-  [[/COURSEPATH_CHECKPOINT]]
-
-- Use only assigned section IDs listed above. Put a section in `mastered_section_ids` only if I answered substantive retrieval or application questions correctly, and describe that demonstration in `mastery_evidence` under the section ID. Exposure alone is not mastery.
-- Coursepath will show me a review screen before applying this checkpoint.
+{checkpoint_guidance}
 
 ## Coursepath transcript
 
 """
     suffix = "\n\nContinue from the last unresolved question now."
-    max_chars = 11_500
-    available = max(0, max_chars - len(prefix) - len(suffix))
+    max_prompt_chars = 11_500
+    max_encoded_chars = 13_000
+
+    def handoff_fits(candidate: str) -> bool:
+        return (
+            len(candidate) <= max_prompt_chars
+            and len(urllib.parse.quote(candidate, safe="")) <= max_encoded_chars
+        )
+
     full_transcript = "\n\n".join(transcript_parts)
-    truncated = len(full_transcript) > available
-    transcript = full_transcript
+    prompt = prefix + full_transcript + suffix
+    truncated = not handoff_fits(prompt)
     if truncated:
         notice = "[Earlier transcript omitted to fit the provider handoff.]\n\n"
         retained_parts: list[str] = []
-        retained_length = len(notice)
         for part in reversed(transcript_parts):
-            extra = len(part) + (2 if retained_parts else 0)
-            if retained_length + extra > available:
+            candidate_parts = [part, *retained_parts]
+            candidate_transcript = notice + "\n\n".join(candidate_parts)
+            if not handoff_fits(prefix + candidate_transcript + suffix):
                 break
-            retained_parts.append(part)
-            retained_length += extra
-        retained_parts.reverse()
+            retained_parts = candidate_parts
         if retained_parts:
             transcript = notice + "\n\n".join(retained_parts)
         else:
-            retained = max(0, available - len(notice))
             newest = transcript_parts[-1] if transcript_parts else ""
-            transcript = notice + (newest[-retained:] if retained else "")
-    prompt = prefix + transcript + suffix
+            low, high = 0, len(newest)
+            while low < high:
+                midpoint = (low + high + 1) // 2
+                candidate = prefix + notice + newest[-midpoint:] + suffix
+                if handoff_fits(candidate):
+                    low = midpoint
+                else:
+                    high = midpoint - 1
+            transcript = notice + (newest[-low:] if low else "")
+        prompt = prefix + transcript + suffix
     encoded = urllib.parse.quote(prompt, safe="")
     if target == "chatgpt":
         open_url = f"https://chatgpt.com/?prompt={encoded}"
@@ -935,6 +960,7 @@ This lesson began in a local {provider_name(str(chat_thread.get('provider') or '
         "open_url": open_url,
         "char_count": len(prompt),
         "truncated": truncated,
+        "checkpoint_available": checkpoint_available,
     }
 
 
@@ -997,7 +1023,7 @@ def parse_mobile_checkpoint(thread_id: str, raw_text: str) -> dict[str, Any]:
     assigned_order = {section_id: index for index, section_id in enumerate(assigned_list)}
     for section_id in sorted(set(covered) | set(mastered), key=lambda item: assigned_order.get(item, 0)):
         section = sections_by_id[section_id]
-        next_status = "mastered" if section_id in mastered else "covered"
+        next_status = "mastered" if section_id in mastered or section["status"] == "mastered" else "covered"
         section_rows.append({
             "id": section_id,
             "title": section["title"],
@@ -1010,6 +1036,9 @@ def parse_mobile_checkpoint(thread_id: str, raw_text: str) -> dict[str, Any]:
         "course_code": course.get("code") or course_id,
         "covered_section_ids": covered,
         "mastered_section_ids": mastered,
+        "mastery_evidence": {
+            section_id: str(evidence.get(section_id) or "").strip() for section_id in mastered
+        },
         "summary": summary,
         "sections": section_rows,
     }
@@ -1025,6 +1054,7 @@ def apply_mobile_checkpoint(thread_id: str, raw_text: str) -> dict[str, Any]:
         covered,
         checkpoint["mastered_section_ids"],
         f"Mobile continuation: {checkpoint['summary']}",
+        checkpoint["mastery_evidence"],
     )
     return {"checkpoint": checkpoint, "session": session}
 
@@ -1542,32 +1572,40 @@ def import_paper(body: bytes, filename: str, title: str) -> dict[str, Any]:
     return {"paper": paper, "prompt": prompt, "handoff_path": str(handoff_path.resolve())}
 
 
-def record_session(course_id: str, section_ids: list[str], mastered_ids: list[str], summary: str) -> dict[str, Any]:
-    state = read_state()
-    course = find_course(state, course_id)
-    valid_ids = {section["id"] for section in course["sections"]}
-    unknown = (set(section_ids) | set(mastered_ids)) - valid_ids
-    if unknown:
-        raise ValueError(f"Unknown section IDs: {', '.join(sorted(unknown))}")
-    for section in course["sections"]:
-        if section["id"] in section_ids:
-            section["status"] = "covered"
-            section["updated_at"] = now_iso()
-        if section["id"] in mastered_ids:
-            section["status"] = "mastered"
-            section["updated_at"] = now_iso()
-    session = {
-        "id": uuid.uuid4().hex[:12],
-        "course_id": course_id,
-        "section_ids": section_ids,
-        "mastered_ids": mastered_ids,
-        "summary": summary.strip() or "Study session completed",
-        "completed_at": now_iso(),
-    }
-    state["sessions"].append(session)
-    state["sessions"] = state["sessions"][-200:]
-    write_state(state)
-    return session
+def record_session(
+    course_id: str,
+    section_ids: list[str],
+    mastered_ids: list[str],
+    summary: str,
+    mastery_evidence: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    with LOCK:
+        state = read_state()
+        course = find_course(state, course_id)
+        valid_ids = {section["id"] for section in course["sections"]}
+        unknown = (set(section_ids) | set(mastered_ids)) - valid_ids
+        if unknown:
+            raise ValueError(f"Unknown section IDs: {', '.join(sorted(unknown))}")
+        for section in course["sections"]:
+            if section["id"] in section_ids and section["status"] != "mastered":
+                section["status"] = "covered"
+                section["updated_at"] = now_iso()
+            if section["id"] in mastered_ids:
+                section["status"] = "mastered"
+                section["updated_at"] = now_iso()
+        session = {
+            "id": uuid.uuid4().hex[:12],
+            "course_id": course_id,
+            "section_ids": section_ids,
+            "mastered_ids": mastered_ids,
+            "mastery_evidence": mastery_evidence or {},
+            "summary": summary.strip() or "Study session completed",
+            "completed_at": now_iso(),
+        }
+        state["sessions"].append(session)
+        state["sessions"] = state["sessions"][-200:]
+        write_state(state)
+        return session
 
 
 def replace_sections(course_id: str, replacements: list[dict[str, Any]]) -> None:
@@ -1715,6 +1753,21 @@ class CoursepathHandler(BaseHTTPRequestHandler):
         body = self.read_body()
         return json.loads(body.decode("utf-8")) if body else {}
 
+    def trusted_mutation_request(self) -> bool:
+        host = urllib.parse.urlparse(f"//{self.headers.get('Host', '')}")
+        if host.hostname not in {"127.0.0.1", "localhost"} or host.port != self.server.server_address[1]:
+            return False
+        origin = self.headers.get("Origin")
+        if origin and origin != "null":
+            parsed_origin = urllib.parse.urlparse(origin)
+            if (
+                parsed_origin.scheme != "http"
+                or parsed_origin.hostname not in {"127.0.0.1", "localhost"}
+                or parsed_origin.port != self.server.server_address[1]
+            ):
+                return False
+        return self.headers.get("Sec-Fetch-Site", "same-origin") != "cross-site"
+
     def serve_file(self, path: Path) -> None:
         if not path.exists() or not path.is_file():
             self.send_error(HTTPStatus.NOT_FOUND)
@@ -1731,7 +1784,7 @@ class CoursepathHandler(BaseHTTPRequestHandler):
         path = parsed.path
         try:
             if path == "/api/health":
-                self.send_json({"ok": True, "root": str(ROOT)})
+                self.send_json({"ok": True, "root": str(ROOT), "runtime_version": RUNTIME_VERSION})
                 return
             if path == "/api/state":
                 self.send_json(state_for_client())
@@ -1774,6 +1827,9 @@ class CoursepathHandler(BaseHTTPRequestHandler):
         path = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
         try:
+            if not self.trusted_mutation_request():
+                self.send_error_json("Coursepath rejected a cross-site request", 403)
+                return
             if path == "/api/courses/import":
                 body = self.read_body()
                 if not body:

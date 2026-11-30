@@ -294,8 +294,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .3); backdrop-filter: blur(3px); }
 .dialog-card input[type="file"]::file-selector-button { border: 1px solid var(--line); border-radius: 5px; margin-right: 10px; padding: 5px 8px; background: #f3f3f1; color: var(--text); }
 :root[data-theme="dark"] .dialog-card input[type="file"]::file-selector-button { background: var(--surface-hover); }
 .form-note { color: var(--muted); line-height: 1.45; font-size: .76rem; }
-.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
-.form-status { min-height: 1.2em; margin: 11px 0 0; color: #9b6a16; font-size: .76rem; }
+.dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.form-status { min-height: 1.2em; margin: 11px 0 0; color: var(--muted); font-size: .76rem; }
 .teaching-style-card { padding: 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
 .style-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 12px; }
 .style-toolbar label { margin: 0; color: var(--text); font-size: .9rem; }
@@ -329,7 +329,9 @@ dialog::backdrop { background: rgba(0, 0, 0, .3); backdrop-filter: blur(3px); }
 .web-handoff-explanation { margin: 14px 1px 4px; color: var(--muted); font-size: .86rem; line-height: 1.55; }
 .web-handoff-prompt { min-height: 260px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: .78rem; }
 .web-handoff-meta { display: flex; justify-content: space-between; gap: 16px; margin-top: 7px; color: var(--muted); font-size: .75rem; }
-.web-handoff-meta #webHandoffWarning { color: #9b6a16; }
+.web-handoff-meta > span:last-child { display: grid; gap: 2px; text-align: right; }
+.web-handoff-meta #webHandoffTruncatedWarning, .web-handoff-meta #webHandoffLengthWarning { color: #9b6a16; }
+:root[data-theme="dark"] .web-handoff-meta #webHandoffTruncatedWarning, :root[data-theme="dark"] .web-handoff-meta #webHandoffLengthWarning { color: #e0b65a; }
 .checkpoint-card { width: min(680px, calc(100vw - 32px)); }
 .checkpoint-card > textarea { min-height: 180px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: .78rem; line-height: 1.5; }
 .checkpoint-preview { margin-top: 16px; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; }
@@ -345,6 +347,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .3); backdrop-filter: blur(3px); }
 .checkpoint-status-change strong { font-size: .76rem; }
 .checkpoint-status-change .covered { color: var(--green-dark); }
 .checkpoint-status-change .mastered { color: #9b6a16; }
+:root[data-theme="dark"] .checkpoint-status-change .mastered { color: #e0b65a; }
 .storage-card { width: min(680px, calc(100vw - 32px)); }
 .storage-location-list { display: grid; gap: 12px; }
 .storage-location-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 20px; align-items: center; padding: 18px; border: 1px solid var(--line); border-radius: 12px; }
@@ -523,4 +526,6 @@ dialog::backdrop { background: rgba(0, 0, 0, .3); backdrop-filter: blur(3px); }
   .thread-heading-actions .button { padding-inline: 8px; }
   .chat-message.user { max-width: 88%; }
   .chat-composer { border-radius: 22px; }
+  .web-handoff-card .dialog-actions { display: grid; grid-template-columns: 1fr 1fr; }
+  .web-handoff-card .dialog-actions .primary { grid-column: 1 / -1; grid-row: 1; }
 }
