@@ -659,7 +659,12 @@ function renderMarkdown(text) {
       index += 1;
       while (index < lines.length && !lines[index].trim().startsWith(marker)) code.push(lines[index++]);
       if (index < lines.length) index += 1;
-      output.push(`<div class="code-block">${language ? `<div class="code-language">${escapeHtml(language)}</div>` : ""}<pre><code>${escapeHtml(code.join("\n"))}</code></pre></div>`);
+      const codeText = code.join("\n");
+      if (language.toLowerCase() === "mermaid") {
+        output.push(`<div class="mermaid-shell"><pre class="mermaid">${escapeHtml(codeText)}</pre><div class="mermaid-fallback" hidden><p>This diagram could not be rendered.</p><pre><code>${escapeHtml(codeText)}</code></pre></div></div>`);
+      } else {
+        output.push(`<div class="code-block">${language ? `<div class="code-language">${escapeHtml(language)}</div>` : ""}<pre><code>${escapeHtml(codeText)}</code></pre></div>`);
+      }
       continue;
     }
     if (!trimmed) {
@@ -716,6 +721,44 @@ function renderMarkdown(text) {
   }
   flushParagraph(); closeList();
   return output.join("");
+}
+
+let activeMermaidTheme = null;
+
+async function renderMermaidDiagrams(root = document) {
+  const shells = [...root.querySelectorAll(".mermaid-shell:not([data-mermaid-ready])")];
+  if (!shells.length) return;
+  if (!window.mermaid) {
+    shells.forEach((shell) => {
+      shell.querySelector(".mermaid").hidden = true;
+      shell.querySelector(".mermaid-fallback").hidden = false;
+    });
+    return;
+  }
+  const theme = document.documentElement.dataset.theme === "dark" ? "dark" : "default";
+  if (activeMermaidTheme !== theme) {
+    window.mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: "strict",
+      theme,
+      fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif',
+      flowchart: { curve: "basis", htmlLabels: false, useMaxWidth: true },
+    });
+    activeMermaidTheme = theme;
+  }
+  for (const shell of shells) {
+    const diagram = shell.querySelector(".mermaid");
+    const fallback = shell.querySelector(".mermaid-fallback");
+    try {
+      await window.mermaid.run({ nodes: [diagram], suppressErrors: true });
+      if (!diagram.querySelector("svg")) throw new Error("Mermaid did not produce an SVG");
+      shell.dataset.mermaidReady = "true";
+    } catch (error) {
+      diagram.hidden = true;
+      fallback.hidden = false;
+      shell.dataset.mermaidReady = "error";
+    }
+  }
 }
 
 function renderMessageContent(text, keyPrefix) {
@@ -818,6 +861,7 @@ function renderThread(chatThread) {
   setStyleEditor("thread", chatThread.teaching_style || styleFromPreset());
   el("threadStylePrompt").value = teachingPrompt(chatThread.teaching_style || styleFromPreset());
   bindMcqs();
+  requestAnimationFrame(() => renderMermaidDiagrams(el("chatMessages")));
   if (shouldFollow) requestAnimationFrame(() => main.scrollTo({ top: main.scrollHeight, behavior: "smooth" }));
   const titleDisplay = el("threadTitleDisplay");
   const titleInput = el("threadTitleInput");
@@ -1107,6 +1151,7 @@ function applyTheme(theme, persist = false) {
 applyTheme(preferredTheme());
 el("themeToggle").addEventListener("click", () => {
   applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark", true);
+  if (state.data) render();
 });
 
 el("courseForm").addEventListener("submit", async (event) => {
