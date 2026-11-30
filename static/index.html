@@ -8,11 +8,16 @@
     <link rel="stylesheet" href="/static/styles.css" />
   </head>
   <body>
-    <div class="app-shell">
+    <div class="app-shell" id="appShell">
       <header class="topbar">
-        <button class="brand" data-view="home" aria-label="Coursepath home">
-          <strong>Coursepath</strong>
-        </button>
+        <div class="topbar-left">
+          <button class="sidebar-toggle" id="sidebarToggle" type="button" aria-label="Hide sidebar" title="Hide sidebar">
+            <span aria-hidden="true"><i></i><b></b></span>
+          </button>
+          <button class="brand" data-view="home" aria-label="Coursepath home">
+            <strong>Coursepath</strong>
+          </button>
+        </div>
         <div class="topbar-actions">
           <span class="sync-indicator"><i></i><span id="syncLabel">Saved locally</span></span>
           <button class="theme-toggle" id="themeToggle" type="button" aria-label="Switch to dark mode" title="Switch to dark mode">

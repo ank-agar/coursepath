@@ -62,6 +62,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         viewMenu.addItem(withTitle: "Decrease Text Size", action: #selector(zoomOutLearningPane(_:)), keyEquivalent: "-")
         viewMenu.addItem(NSMenuItem.separator())
         viewMenu.addItem(withTitle: "Actual Size", action: #selector(resetLearningPaneZoom(_:)), keyEquivalent: "0")
+        viewMenu.addItem(NSMenuItem.separator())
+        viewMenu.addItem(withTitle: "Toggle Sidebar", action: #selector(toggleSidebar(_:)), keyEquivalent: "")
         viewItem.submenu = viewMenu
         mainMenu.addItem(viewItem)
 
@@ -78,6 +80,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     @objc private func resetLearningPaneZoom(_ sender: Any?) {
         webView?.evaluateJavaScript("window.coursepathResetLearningZoom?.()")
+    }
+
+    @objc private func toggleSidebar(_ sender: Any?) {
+        webView?.evaluateJavaScript("window.coursepathToggleSidebar?.()")
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

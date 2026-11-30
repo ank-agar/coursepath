@@ -3,7 +3,10 @@ const state = {
   providers: null,
   activeHandoff: null,
   launchTeachingStyle: null,
-  mcqAnswers: {},
+  mcqAnswers: (() => {
+    try { return JSON.parse(localStorage.getItem("coursepath:mcq-answers") || "{}"); }
+    catch { return {}; }
+  })(),
   threadQuery: "",
   view: { type: "home", id: null },
   lastUpdated: null,
@@ -17,6 +20,7 @@ const paperDialog = el("paperDialog");
 const handoffDialog = el("handoffDialog");
 const storageDialog = el("storageDialog");
 const accountsDialog = el("accountsDialog");
+const appShell = el("appShell");
 let paperFlowResizeHandler = null;
 
 const LEARNING_ZOOM_KEY = "coursepath-learning-pane-zoom";
@@ -58,11 +62,37 @@ window.coursepathAdjustLearningZoom = (direction) => {
 window.coursepathResetLearningZoom = () => applyLearningPaneZoom(1);
 
 const SIDEBAR_WIDTH_KEY = "coursepath-sidebar-width";
+const SIDEBAR_COLLAPSED_KEY = "coursepath-sidebar-collapsed";
 const SIDEBAR_DEFAULT_WIDTH = 230;
 const SIDEBAR_MIN_WIDTH = 190;
 const SIDEBAR_MAX_WIDTH = 420;
 const SIDEBAR_MOBILE_QUERY = "(max-width: 820px)";
 let desiredSidebarWidth = SIDEBAR_DEFAULT_WIDTH;
+let sidebarCollapsed = false;
+
+function applySidebarCollapsed(collapsed, persist = true) {
+  sidebarCollapsed = Boolean(collapsed);
+  appShell.classList.toggle("sidebar-collapsed", sidebarCollapsed);
+  const button = el("sidebarToggle");
+  const label = sidebarCollapsed ? "Show sidebar" : "Hide sidebar";
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  button.setAttribute("aria-pressed", String(sidebarCollapsed));
+  if (persist) {
+    try { localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(sidebarCollapsed)); }
+    catch { /* Sidebar toggling should still work without local storage. */ }
+  }
+  requestAnimationFrame(() => paperFlowResizeHandler?.());
+}
+
+function initializeSidebarCollapse() {
+  try { sidebarCollapsed = localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "true"; }
+  catch { /* Keep the sidebar visible. */ }
+  applySidebarCollapsed(sidebarCollapsed, false);
+  el("sidebarToggle").addEventListener("click", () => applySidebarCollapsed(!sidebarCollapsed));
+}
+
+window.coursepathToggleSidebar = () => applySidebarCollapsed(!sidebarCollapsed);
 
 function sidebarWidthLimit() {
   const minimumMainWidth = 560;
@@ -300,6 +330,20 @@ function writeDraft(threadId, value) {
     if (value) localStorage.setItem(draftKey(threadId), value);
     else localStorage.removeItem(draftKey(threadId));
   } catch { /* A draft failure should never block the lesson. */ }
+}
+
+function disclosureKey(threadId) {
+  return `coursepath:disclosures:${threadId}`;
+}
+
+function readDisclosureState(threadId) {
+  try { return JSON.parse(localStorage.getItem(disclosureKey(threadId)) || "[]"); }
+  catch { return []; }
+}
+
+function writeDisclosureState(threadId, values) {
+  try { localStorage.setItem(disclosureKey(threadId), JSON.stringify(values)); }
+  catch { /* Disclosure state is a convenience, never a learning record. */ }
 }
 
 function escapeHtml(value = "") {
@@ -724,7 +768,7 @@ function renderMarkdown(text) {
       if (language.toLowerCase() === "mermaid") {
         output.push(`<div class="mermaid-shell"><pre class="mermaid">${escapeHtml(codeText)}</pre><div class="mermaid-fallback" hidden><p>This diagram could not be rendered.</p><pre><code>${escapeHtml(codeText)}</code></pre></div></div>`);
       } else {
-        output.push(`<div class="code-block">${language ? `<div class="code-language">${escapeHtml(language)}</div>` : ""}<pre><code>${escapeHtml(codeText)}</code></pre></div>`);
+        output.push(`<div class="code-block"><div class="code-header"><span class="code-language">${escapeHtml(language || "Code")}</span><button class="code-copy" type="button">Copy</button></div><pre><code>${escapeHtml(codeText)}</code></pre></div>`);
       }
       continue;
     }
@@ -883,6 +927,8 @@ function bindMcqs() {
     if (prior) applyMcqSelection(card, prior);
     card.querySelectorAll(".mcq-option").forEach((button) => button.addEventListener("click", () => {
       state.mcqAnswers[card.dataset.mcqKey] = button.dataset.choice;
+      try { localStorage.setItem("coursepath:mcq-answers", JSON.stringify(state.mcqAnswers)); }
+      catch { /* Quiz UI state should not block the lesson. */ }
       applyMcqSelection(card, button.dataset.choice);
     }));
   });
@@ -895,12 +941,26 @@ function renderThread(chatThread) {
   const activity = chatThread.activity || `${provider} is working…`;
   const activeStyleCount = Object.values(chatThread.teaching_style?.features || {}).filter(Boolean).length;
   const savedDraft = readDraft(chatThread.id);
-  const priorMessages = el("chatMessages");
+  const sameThread = main.dataset.threadId === chatThread.id;
+  const priorMessages = sameThread ? el("chatMessages") : null;
+  const priorInput = sameThread ? el("chatInput") : null;
+  const priorActiveElement = document.activeElement;
   const priorScrollTop = priorMessages?.scrollTop || 0;
   const nearBottom = !priorMessages || priorMessages.scrollHeight - priorMessages.scrollTop - priorMessages.clientHeight < 220;
-  const shouldFollow = chatThread.status === "running" && (chatThread.messages.length <= 1 || nearBottom);
+  const shouldFollow = !priorMessages || nearBottom;
+  const priorUi = {
+    panelOpen: Boolean(sameThread && el("composerStylePanel") && !el("composerStylePanel").hidden),
+    detailsOpen: priorMessages ? [...priorMessages.querySelectorAll("details")].map((details) => details.open) : [],
+    codeScrolls: priorMessages ? [...priorMessages.querySelectorAll("pre")].map((pre) => pre.scrollLeft) : [],
+    inputFocused: sameThread && priorActiveElement?.id === "chatInput",
+    selectionStart: priorInput?.selectionStart ?? savedDraft.length,
+    selectionEnd: priorInput?.selectionEnd ?? savedDraft.length,
+    renameOpen: Boolean(sameThread && el("threadTitleInput") && !el("threadTitleInput").hidden),
+    renameValue: el("threadTitleInput")?.value || chatThread.title,
+  };
+  main.dataset.threadId = chatThread.id;
   main.innerHTML = `
-    <section class="thread-view">
+    <section class="thread-view" id="threadView">
     <header class="thread-heading">
       <div class="thread-title-block">
         <h1 id="threadTitleDisplay">${escapeHtml(chatThread.title)}</h1>
@@ -913,14 +973,16 @@ function renderThread(chatThread) {
       </div>
     </header>
     <div class="chat-messages" id="chatMessages">
-      ${chatThread.messages.map((message, index) => message.role === "system" ? `<div class="chat-message system">${escapeHtml(message.text)}</div>` : `<article class="chat-message ${message.role}">
+      ${chatThread.messages.map((message, index) => message.role === "system" ? `<div class="chat-message system">${escapeHtml(message.text)}</div>` : `<article class="chat-message ${message.role}" data-message-index="${index}">
         <div class="message-label">${message.role === "assistant" ? provider : index === 0 ? "Prompt sent" : "You"}</div>
         <div class="message-text">${renderMessageContent(message.text, `${chatThread.id}-${index}`)}</div>
+        ${message.role === "assistant" ? `<div class="message-actions"><button class="message-action" type="button" data-copy-message="${index}" aria-label="Copy response">Copy</button></div>` : ""}
       </article>`).join("")}
       ${chatThread.status === "running" && liveResponse ? `<article class="chat-message assistant live-response"><div class="message-label">${provider} · live</div><div class="message-text">${renderMessageContent(liveResponse, `${chatThread.id}-live`)}</div></article>` : ""}
       ${chatThread.status === "running" ? `<div class="thinking"><span></span><span></span><span></span><span class="thinking-label">${escapeHtml(activity)}</span></div>` : ""}
       ${chatThread.error ? `<div class="thread-error">${escapeHtml(chatThread.error)}</div>` : ""}
     </div>
+    <button class="jump-latest" type="button" id="jumpToLatest" hidden>Latest</button>
     <div class="thread-composer-dock">
     <form class="chat-composer" id="chatComposer">
       <div class="composer-style-panel" id="composerStylePanel" hidden>
@@ -931,12 +993,12 @@ function renderThread(chatThread) {
         <textarea class="prompt-preview compact" id="threadStylePrompt" rows="7" spellcheck="true"></textarea>
         <div class="style-actions"><button class="button small primary" type="button" id="insertTeachingPrompt">Add to message</button></div>
       </div>
-      <textarea id="chatInput" rows="1" placeholder="Reply to continue…" ${chatThread.status === "running" ? "disabled" : ""}>${escapeHtml(savedDraft)}</textarea>
+      <textarea id="chatInput" rows="1" placeholder="${chatThread.status === "running" ? "Write while ChatGPT responds…" : "Reply to continue…"}">${escapeHtml(savedDraft)}</textarea>
       <div class="composer-footer">
-        <button class="composer-style-toggle" type="button" id="toggleComposerStyle" aria-expanded="false" ${chatThread.status === "running" ? "disabled" : ""}>
+        <button class="composer-style-toggle" type="button" id="toggleComposerStyle" aria-expanded="false" aria-controls="composerStylePanel">
           <span id="composerStyleLabel">Teaching prompt · ${activeStyleCount} on</span><span aria-hidden="true">⌄</span>
         </button>
-        ${chatThread.status === "running" ? `<button class="composer-submit stop" type="button" id="stopResponse" aria-label="Stop response" title="Stop response"><span aria-hidden="true">■</span></button>` : `<button class="composer-submit" type="submit" aria-label="Send message" title="Send message"><span aria-hidden="true">↑</span></button>`}
+        ${chatThread.status === "running" ? `<button class="composer-submit stop" type="button" id="stopResponse" aria-label="Stop response" title="Stop response"><span aria-hidden="true">■</span></button>` : `<button class="composer-submit" type="submit" id="sendMessage" aria-label="Send message" title="Send message (Return)" ${savedDraft.trim() ? "" : "disabled"}><span aria-hidden="true">↑</span></button>`}
       </div>
     </form>
     </div>
@@ -945,12 +1007,60 @@ function renderThread(chatThread) {
   setStyleEditor("thread", chatThread.teaching_style || styleFromPreset());
   el("threadStylePrompt").value = teachingPrompt(chatThread.teaching_style || styleFromPreset());
   bindMcqs();
-  requestAnimationFrame(() => renderMermaidDiagrams(el("chatMessages")));
   const messages = el("chatMessages");
-  if (shouldFollow) requestAnimationFrame(() => messages.scrollTo({ top: messages.scrollHeight, behavior: "smooth" }));
+  const jumpToLatest = el("jumpToLatest");
+  const updateJumpToLatest = () => {
+    const awayFromBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight > 180;
+    jumpToLatest.hidden = !awayFromBottom;
+    jumpToLatest.textContent = awayFromBottom && chatThread.status === "running" ? "New response" : "Latest";
+  };
+  if (shouldFollow) messages.scrollTop = messages.scrollHeight;
   else messages.scrollTop = priorScrollTop;
+  messages.addEventListener("scroll", updateJumpToLatest, { passive: true });
+  jumpToLatest.addEventListener("click", () => {
+    messages.scrollTo({ top: messages.scrollHeight, behavior: "smooth" });
+    jumpToLatest.hidden = true;
+  });
+
+  const savedDisclosures = readDisclosureState(chatThread.id);
+  const details = [...messages.querySelectorAll("details")];
+  details.forEach((item, index) => {
+    item.open = priorMessages ? Boolean(priorUi.detailsOpen[index]) : Boolean(savedDisclosures[index]);
+    item.addEventListener("toggle", () => writeDisclosureState(chatThread.id, details.map((detailsItem) => detailsItem.open)));
+  });
+  [...messages.querySelectorAll("pre")].forEach((pre, index) => { pre.scrollLeft = priorUi.codeScrolls[index] || 0; });
+
+  document.querySelectorAll("[data-copy-message]").forEach((button) => button.addEventListener("click", async () => {
+    const text = button.closest(".chat-message")?.querySelector(".message-text")?.innerText || "";
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      button.textContent = "Copied";
+      setTimeout(() => { button.textContent = "Copy"; }, 1400);
+    } catch (error) { toast("Could not copy that response"); }
+  }));
+  document.querySelectorAll(".code-copy").forEach((button) => button.addEventListener("click", async () => {
+    const text = button.closest(".code-block")?.querySelector("pre code")?.textContent || "";
+    try {
+      await navigator.clipboard.writeText(text);
+      button.textContent = "Copied";
+      setTimeout(() => { button.textContent = "Copy"; }, 1400);
+    } catch (error) { toast("Could not copy that code"); }
+  }));
+
+  requestAnimationFrame(async () => {
+    await renderMermaidDiagrams(messages);
+    if (shouldFollow) messages.scrollTop = messages.scrollHeight;
+    else messages.scrollTop = priorScrollTop;
+    updateJumpToLatest();
+  });
   const titleDisplay = el("threadTitleDisplay");
   const titleInput = el("threadTitleInput");
+  if (priorUi.renameOpen) {
+    titleDisplay.hidden = true;
+    titleInput.hidden = false;
+    titleInput.value = priorUi.renameValue;
+  }
   const finishRename = async (save) => {
     const nextTitle = titleInput.value.trim();
     titleInput.hidden = true;
@@ -989,10 +1099,29 @@ function renderThread(chatThread) {
       toast(chatThread.archived ? "Chat restored" : "Chat archived");
     } catch (error) { toast(error.message); }
   });
-  el("toggleComposerStyle").addEventListener("click", () => {
-    const panel = el("composerStylePanel");
+  const panel = el("composerStylePanel");
+  const panelToggle = el("toggleComposerStyle");
+  const closeStylePanel = (returnFocus = false) => {
+    panel.hidden = true;
+    panelToggle.setAttribute("aria-expanded", "false");
+    if (returnFocus) panelToggle.focus();
+  };
+  if (priorUi.panelOpen) {
+    panel.hidden = false;
+    panelToggle.setAttribute("aria-expanded", "true");
+  }
+  panelToggle.addEventListener("click", () => {
     panel.hidden = !panel.hidden;
-    el("toggleComposerStyle").setAttribute("aria-expanded", String(!panel.hidden));
+    panelToggle.setAttribute("aria-expanded", String(!panel.hidden));
+  });
+  el("threadView").addEventListener("pointerdown", (event) => {
+    if (!panel.hidden && !panel.contains(event.target) && !panelToggle.contains(event.target)) closeStylePanel();
+  });
+  el("chatComposer").addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !panel.hidden) {
+      event.preventDefault();
+      closeStylePanel(true);
+    }
   });
   el("insertTeachingPrompt").addEventListener("click", async () => {
     const input = el("chatInput");
@@ -1007,8 +1136,8 @@ function renderThread(chatThread) {
     input.value = `${before}${leading}${prompt}${trailing}${after}`;
     input.focus();
     input.selectionStart = input.selectionEnd = before.length + leading.length + prompt.length + trailing.length;
-    el("composerStylePanel").hidden = true;
-    el("toggleComposerStyle").setAttribute("aria-expanded", "false");
+    writeDraft(chatThread.id, input.value);
+    closeStylePanel();
     try {
       await request(`/api/threads/${encodeURIComponent(chatThread.id)}/teaching-style`, {
         method: "POST",
@@ -1036,6 +1165,7 @@ function renderThread(chatThread) {
   });
   el("chatComposer").addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (chatThread.status === "running") return;
     const message = el("chatInput").value.trim();
     if (!message) return;
     try {
@@ -1056,10 +1186,24 @@ function renderThread(chatThread) {
   el("chatInput").addEventListener("input", (event) => {
     writeDraft(chatThread.id, event.target.value);
     resizeComposerInput(event.target);
+    if (el("sendMessage")) el("sendMessage").disabled = !event.target.value.trim();
   });
-  requestAnimationFrame(() => resizeComposerInput(el("chatInput")));
+  requestAnimationFrame(() => {
+    const input = el("chatInput");
+    resizeComposerInput(input);
+    if (priorUi.inputFocused) {
+      input.focus();
+      input.setSelectionRange(
+        Math.min(priorUi.selectionStart, input.value.length),
+        Math.min(priorUi.selectionEnd, input.value.length),
+      );
+    } else if (priorUi.renameOpen) {
+      titleInput.focus();
+      titleInput.setSelectionRange(titleInput.value.length, titleInput.value.length);
+    }
+  });
   el("chatInput").addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    if (chatThread.status !== "running" && event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       el("chatComposer").requestSubmit();
     }
@@ -1069,6 +1213,7 @@ function renderThread(chatThread) {
 function render() {
   if (!state.data) { main.innerHTML = `<div class="loading">Loading your learning map…</div>`; return; }
   main.dataset.layout = state.view.type === "paper" ? "paper" : state.view.type === "thread" ? "thread" : "standard";
+  if (state.view.type !== "thread") delete main.dataset.threadId;
   renderSidebar();
   document.querySelectorAll("[data-view='home']").forEach((button) => button.classList.toggle("active", state.view.type === "home"));
   if (state.view.type === "course") {
@@ -1317,6 +1462,7 @@ el("paperForm").addEventListener("submit", async (event) => {
 });
 
 initializeSidebarResizer();
+initializeSidebarCollapse();
 initializeLearningPaneZoom();
 loadState();
 loadProviders();
