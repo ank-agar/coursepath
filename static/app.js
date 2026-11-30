@@ -855,15 +855,19 @@ function showHandoff(prompt, title = "Ready for Codex", metadata = {}) {
   el("launchPromptPreview").value = [prompt.trim(), teachingPrompt(state.launchTeachingStyle)].filter(Boolean).join("\n\n");
   updateProviderButtons();
   handoffDialog.showModal();
+  loadProviders();
 }
 
 function updateProviderButtons() {
   const chatgpt = state.providers?.chatgpt;
   const claude = state.providers?.claude;
-  el("startChatGPT").disabled = !chatgpt?.connected;
-  el("startClaude").disabled = !claude?.connected;
-  el("startChatGPT").title = chatgpt?.connected ? "" : "Connect ChatGPT in Accounts first";
-  el("startClaude").title = claude?.connected ? "" : "Connect Claude in Accounts first";
+  // The server rechecks authentication when a chat starts. Keep an installed
+  // provider actionable when a cached status check is stale or temporarily
+  // unavailable instead of trapping the learner behind a disabled button.
+  el("startChatGPT").disabled = chatgpt?.available === false;
+  el("startClaude").disabled = claude?.available === false;
+  el("startChatGPT").title = chatgpt?.available === false ? "Install Codex CLI to use ChatGPT" : "";
+  el("startClaude").title = claude?.available === false ? "Install Claude Code to use Claude" : "";
 }
 
 async function loadProviders() {
@@ -906,7 +910,11 @@ async function startProviderChat(provider) {
     handoffDialog.close();
     await loadState();
     navigate("thread", result.thread.id);
-  } catch (error) { toast(error.message); updateProviderButtons(); }
+  } catch (error) {
+    toast(error.message);
+    await loadProviders();
+    updateProviderButtons();
+  }
 }
 
 function openImportDialog(dialog, form, status) {
