@@ -855,6 +855,21 @@ function renderMarkdown(text) {
 
 let activeMermaidTheme = null;
 
+function renderMathExpressions(root = document) {
+  if (!window.renderMathInElement) return;
+  window.renderMathInElement(root, {
+    delimiters: [
+      { left: "$$", right: "$$", display: true },
+      { left: "\\[", right: "\\]", display: true },
+      { left: "\\(", right: "\\)", display: false },
+      { left: "$", right: "$", display: false },
+    ],
+    throwOnError: false,
+    strict: "ignore",
+    trust: false,
+  });
+}
+
 async function renderMermaidDiagrams(root = document) {
   const shells = [...root.querySelectorAll(".mermaid-shell:not([data-mermaid-ready])")];
   if (!shells.length) return;
@@ -1059,6 +1074,7 @@ function renderThread(chatThread) {
   }));
 
   requestAnimationFrame(async () => {
+    renderMathExpressions(messages);
     await renderMermaidDiagrams(messages);
     if (shouldFollow) messages.scrollTop = messages.scrollHeight;
     else messages.scrollTop = priorScrollTop;

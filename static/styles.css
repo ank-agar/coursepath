@@ -419,6 +419,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .3); backdrop-filter: blur(3px); }
 .mermaid-fallback > p { margin: 0 0 8px; color: var(--muted); font-size: .82em; }
 .mermaid-fallback pre { border: 1px solid var(--line); border-radius: 7px; }
 .message-text a { color: var(--blue); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+.message-text .katex { color: inherit; font-size: 1.02em; }
+.message-text .katex-display { max-width: 100%; margin: 1em 0 1.15em; padding: 2px 0 5px; overflow-x: auto; overflow-y: hidden; }
 .markdown-table-wrap { max-width: 100%; margin: .9em 0 1.1em; overflow-x: auto; }
 .message-text table { width: 100%; border-collapse: collapse; font-size: .9em; }
 .message-text th, .message-text td { padding: 8px 10px; border: 1px solid var(--line); text-align: left; vertical-align: top; }

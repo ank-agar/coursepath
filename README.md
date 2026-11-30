@@ -8,6 +8,7 @@ It keeps the durable state that individual study chats should not have to carry:
 - non-linear progress with distinct in-progress, done, and mastered states;
 - resumable Codex- and Claude Code-backed study chats with compact local handoffs;
 - visible, editable teaching prompts and reusable teaching-style controls;
+- local Markdown, Mermaid diagram, and LaTeX math rendering for lesson responses;
 - a Stop control for an active provider response;
 - research-paper prerequisite maps linked back to course pages;
 - standalone teaching chats for prerequisites outside the imported courses;
