@@ -595,6 +595,129 @@ function parseMcq(block) {
   return { question: fields.QUESTION, options, choices: Object.fromEntries(options.map((letter) => [letter, fields[letter]])), answer: fields.ANSWER.toUpperCase().slice(0, 1), why: fields.WHY || "" };
 }
 
+function renderInlineMarkdown(value) {
+  const codeSpans = [];
+  let source = String(value || "").replace(/<code>([\s\S]*?)<\/code>/gi, "`$1`");
+  source = source.replace(/`([^`\n]+)`/g, (_, code) => {
+    const token = `\u0000CODE${codeSpans.length}\u0000`;
+    codeSpans.push(`<code>${escapeHtml(code)}</code>`);
+    return token;
+  });
+  let output = escapeHtml(source);
+  output = output.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  output = output.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  output = output.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
+  output = output.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+  output = output.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
+  output = output.replace(/(^|[^_])_([^_\n]+)_(?!_)/g, "$1<em>$2</em>");
+  codeSpans.forEach((html, index) => { output = output.replace(`\u0000CODE${index}\u0000`, html); });
+  return output;
+}
+
+function renderMarkdownTable(lines, start) {
+  if (start + 1 >= lines.length || !lines[start].includes("|")) return null;
+  const separator = lines[start + 1].trim();
+  if (!/^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?$/.test(separator)) return null;
+  const cells = (line) => line.trim().replace(/^\||\|$/g, "").split("|").map((cell) => cell.trim());
+  const headers = cells(lines[start]);
+  const rows = [];
+  let cursor = start + 2;
+  while (cursor < lines.length && lines[cursor].includes("|") && lines[cursor].trim()) {
+    rows.push(cells(lines[cursor]));
+    cursor += 1;
+  }
+  const head = `<thead><tr>${headers.map((cell) => `<th>${renderInlineMarkdown(cell)}</th>`).join("")}</tr></thead>`;
+  const body = rows.length ? `<tbody>${rows.map((row) => `<tr>${headers.map((_, index) => `<td>${renderInlineMarkdown(row[index] || "")}</td>`).join("")}</tr>`).join("")}</tbody>` : "";
+  return { html: `<div class="markdown-table-wrap"><table>${head}${body}</table></div>`, next: cursor };
+}
+
+function renderMarkdown(text) {
+  const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+  const output = [];
+  let paragraph = [];
+  let listType = null;
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    output.push(`<p>${paragraph.map((line) => renderInlineMarkdown(line.trim())).join("<br>")}</p>`);
+    paragraph = [];
+  };
+  const closeList = () => {
+    if (!listType) return;
+    output.push(`</${listType}>`);
+    listType = null;
+  };
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index];
+    const trimmed = line.trim();
+    const fence = trimmed.match(/^(```|~~~)([^`]*)$/);
+    if (fence) {
+      flushParagraph(); closeList();
+      const marker = fence[1];
+      const language = fence[2].trim().replace(/[^a-zA-Z0-9_+-]/g, "");
+      const code = [];
+      index += 1;
+      while (index < lines.length && !lines[index].trim().startsWith(marker)) code.push(lines[index++]);
+      if (index < lines.length) index += 1;
+      output.push(`<div class="code-block">${language ? `<div class="code-language">${escapeHtml(language)}</div>` : ""}<pre><code>${escapeHtml(code.join("\n"))}</code></pre></div>`);
+      continue;
+    }
+    if (!trimmed) {
+      flushParagraph(); closeList(); index += 1; continue;
+    }
+    const table = renderMarkdownTable(lines, index);
+    if (table) {
+      flushParagraph(); closeList(); output.push(table.html); index = table.next; continue;
+    }
+    const heading = trimmed.match(/^(#{1,6})\s+(.+)$/);
+    if (heading) {
+      flushParagraph(); closeList();
+      const level = Math.min(6, heading[1].length + 1);
+      output.push(`<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`);
+      index += 1; continue;
+    }
+    if (/^<details\s*>$/i.test(trimmed)) {
+      flushParagraph(); closeList(); output.push('<details class="markdown-details">'); index += 1; continue;
+    }
+    if (/^<\/details\s*>$/i.test(trimmed)) {
+      flushParagraph(); closeList(); output.push("</details>"); index += 1; continue;
+    }
+    const summary = trimmed.match(/^<summary>([\s\S]*)<\/summary>$/i);
+    if (summary) {
+      flushParagraph(); closeList(); output.push(`<summary>${renderInlineMarkdown(summary[1])}</summary>`); index += 1; continue;
+    }
+    if (/^([-*_])(?:\s*\1){2,}$/.test(trimmed)) {
+      flushParagraph(); closeList(); output.push("<hr>"); index += 1; continue;
+    }
+    const quote = line.match(/^\s*>\s?(.*)$/);
+    if (quote) {
+      flushParagraph(); closeList();
+      const quoted = [];
+      while (index < lines.length) {
+        const match = lines[index].match(/^\s*>\s?(.*)$/);
+        if (!match) break;
+        quoted.push(match[1]); index += 1;
+      }
+      output.push(`<blockquote>${renderMarkdown(quoted.join("\n"))}</blockquote>`);
+      continue;
+    }
+    const unordered = line.match(/^\s*[-+*]\s+(.+)$/);
+    const ordered = line.match(/^\s*\d+[.)]\s+(.+)$/);
+    if (unordered || ordered) {
+      flushParagraph();
+      const nextType = ordered ? "ol" : "ul";
+      if (listType !== nextType) { closeList(); listType = nextType; output.push(`<${listType}>`); }
+      output.push(`<li>${renderInlineMarkdown((ordered || unordered)[1])}</li>`);
+      index += 1; continue;
+    }
+    closeList();
+    paragraph.push(line);
+    index += 1;
+  }
+  flushParagraph(); closeList();
+  return output.join("");
+}
+
 function renderMessageContent(text, keyPrefix) {
   const pattern = /\[\[MCQ\]\]\s*([\s\S]*?)\s*\[\[\/MCQ\]\]/g;
   let output = "";
@@ -602,7 +725,7 @@ function renderMessageContent(text, keyPrefix) {
   let index = 0;
   let match;
   while ((match = pattern.exec(text)) !== null) {
-    output += escapeHtml(text.slice(cursor, match.index));
+    output += renderMarkdown(text.slice(cursor, match.index));
     const quiz = parseMcq(match[1]);
     if (!quiz) {
       output += escapeHtml(match[0]);
@@ -616,7 +739,7 @@ function renderMessageContent(text, keyPrefix) {
     }
     cursor = pattern.lastIndex;
   }
-  return output + escapeHtml(text.slice(cursor));
+  return output + renderMarkdown(text.slice(cursor));
 }
 
 function applyMcqSelection(card, choice) {
@@ -644,9 +767,13 @@ function bindMcqs() {
 
 function renderThread(chatThread) {
   const provider = chatThread.provider === "claude" ? "Claude" : "ChatGPT";
-  const status = chatThread.status === "running" ? "Thinking…" : chatThread.status === "failed" ? "Needs attention" : "Ready";
+  const liveResponse = String(chatThread.streaming_response || "").trim();
+  const status = chatThread.status === "running" ? (liveResponse ? "Responding…" : "Working…") : chatThread.status === "failed" ? "Needs attention" : "Ready";
+  const activity = chatThread.activity || `${provider} is working…`;
   const activeStyleCount = Object.values(chatThread.teaching_style?.features || {}).filter(Boolean).length;
   const savedDraft = readDraft(chatThread.id);
+  const nearBottom = main.scrollHeight - main.scrollTop - main.clientHeight < 220;
+  const shouldFollow = chatThread.status === "running" && (chatThread.messages.length <= 1 || nearBottom);
   main.innerHTML = `
     <div class="page-heading thread-heading">
       <div class="thread-title-block">
@@ -664,7 +791,8 @@ function renderThread(chatThread) {
         <div class="message-label">${message.role === "assistant" ? provider : index === 0 ? "Prompt sent" : "You"}</div>
         <div class="message-text">${renderMessageContent(message.text, `${chatThread.id}-${index}`)}</div>
       </article>`).join("")}
-      ${chatThread.status === "running" ? `<div class="thinking"><span></span><span></span><span></span></div>` : ""}
+      ${chatThread.status === "running" && liveResponse ? `<article class="chat-message assistant live-response"><div class="message-label">${provider} · live</div><div class="message-text">${renderMessageContent(liveResponse, `${chatThread.id}-live`)}</div></article>` : ""}
+      ${chatThread.status === "running" ? `<div class="thinking"><span></span><span></span><span></span><span class="thinking-label">${escapeHtml(activity)}</span></div>` : ""}
       ${chatThread.error ? `<div class="thread-error">${escapeHtml(chatThread.error)}</div>` : ""}
     </div>
     <form class="chat-composer" id="chatComposer">
@@ -690,6 +818,7 @@ function renderThread(chatThread) {
   setStyleEditor("thread", chatThread.teaching_style || styleFromPreset());
   el("threadStylePrompt").value = teachingPrompt(chatThread.teaching_style || styleFromPreset());
   bindMcqs();
+  if (shouldFollow) requestAnimationFrame(() => main.scrollTo({ top: main.scrollHeight, behavior: "smooth" }));
   const titleDisplay = el("threadTitleDisplay");
   const titleInput = el("threadTitleInput");
   const finishRename = async (save) => {

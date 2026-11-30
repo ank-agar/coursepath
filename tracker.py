@@ -119,6 +119,9 @@ def read_state() -> dict[str, Any]:
             chat_thread.setdefault("active_turn_id", None)
             chat_thread.setdefault("archived", False)
             chat_thread.setdefault("assigned_section_ids", [])
+            chat_thread.setdefault("streaming_response", None)
+            chat_thread.setdefault("activity", None)
+            chat_thread.setdefault("turn_started_at", None)
         return state
 
 
@@ -568,6 +571,9 @@ def recover_interrupted_threads() -> None:
             chat_thread["status"] = "failed"
             chat_thread["error"] = "This response was interrupted when Coursepath closed. Send your message again to continue."
             chat_thread["active_turn_id"] = None
+            chat_thread["streaming_response"] = None
+            chat_thread["activity"] = None
+            chat_thread["turn_started_at"] = None
             chat_thread["updated_at"] = now_iso()
             changed = True
     if changed:
@@ -606,6 +612,9 @@ def create_chat_thread(
         "archived": False,
         "status": "running",
         "active_turn_id": turn_id,
+        "streaming_response": None,
+        "activity": "Starting ChatGPT…" if provider == "chatgpt" else "Starting Claude…",
+        "turn_started_at": now_iso(),
         "error": None,
         "teaching_style": style,
         "teaching_style_revision": 1,
@@ -673,6 +682,9 @@ def send_chat_message(
         turn_id = uuid.uuid4().hex
         chat_thread["status"] = "running"
         chat_thread["active_turn_id"] = turn_id
+        chat_thread["streaming_response"] = None
+        chat_thread["activity"] = "Starting ChatGPT…" if chat_thread["provider"] == "chatgpt" else "Starting Claude…"
+        chat_thread["turn_started_at"] = now_iso()
         chat_thread["error"] = None
         chat_thread["updated_at"] = now_iso()
         write_state(state)
@@ -749,6 +761,9 @@ def stop_chat_thread(thread_id: str) -> dict[str, Any]:
             terminate_process(process)
         chat_thread["status"] = "idle"
         chat_thread["active_turn_id"] = None
+        chat_thread["streaming_response"] = None
+        chat_thread["activity"] = None
+        chat_thread["turn_started_at"] = None
         chat_thread["error"] = None
         chat_thread["messages"].append(
             {"role": "system", "text": "Response stopped.", "created_at": now_iso()}
@@ -756,6 +771,36 @@ def stop_chat_thread(thread_id: str) -> dict[str, Any]:
         chat_thread["updated_at"] = now_iso()
         write_state(state)
         return chat_thread
+
+
+def update_live_thread(
+    thread_id: str,
+    turn_id: str,
+    *,
+    activity: str | None = None,
+    streaming_response: str | None = None,
+    provider_session_id: str | None = None,
+) -> bool:
+    """Publish provider progress without allowing an obsolete turn to overwrite state."""
+    with LOCK:
+        state = read_state()
+        chat_thread = find_thread(state, thread_id)
+        if chat_thread.get("status") != "running" or chat_thread.get("active_turn_id") != turn_id:
+            return False
+        changed = False
+        updates = {
+            "activity": activity,
+            "streaming_response": streaming_response,
+            "provider_session_id": provider_session_id,
+        }
+        for key, value in updates.items():
+            if value is not None and chat_thread.get(key) != value:
+                chat_thread[key] = value
+                changed = True
+        if changed:
+            chat_thread["updated_at"] = now_iso()
+            write_state(state)
+        return True
 
 
 def run_provider_turn(thread_id: str, prompt: str, first_turn: bool, turn_id: str) -> None:
@@ -781,6 +826,9 @@ def run_provider_turn(thread_id: str, prompt: str, first_turn: bool, turn_id: st
             )
             current["status"] = "idle"
             current["active_turn_id"] = None
+            current["streaming_response"] = None
+            current["activity"] = None
+            current["turn_started_at"] = None
             current["error"] = None
             current["updated_at"] = now_iso()
             write_state(state)
@@ -792,6 +840,9 @@ def run_provider_turn(thread_id: str, prompt: str, first_turn: bool, turn_id: st
                 return
             current["status"] = "failed"
             current["active_turn_id"] = None
+            current["streaming_response"] = None
+            current["activity"] = None
+            current["turn_started_at"] = None
             current["error"] = str(error) or error.__class__.__name__
             current["updated_at"] = now_iso()
             write_state(state)
@@ -854,23 +905,96 @@ def run_codex_turn(
         if not session_id:
             raise RuntimeError("This Codex chat has no resumable session")
         command = [cli, "exec", "resume", "--json", "--skip-git-repo-check", session_id, "-"]
-    returncode, stdout, stderr = run_active_process(command, turn_id, prompt)
     session_id = str(chat_thread.get("provider_session_id") or "")
     responses: list[str] = []
-    for line in stdout.splitlines():
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if event.get("type") == "thread.started":
-            session_id = str(event.get("thread_id") or session_id)
-        item = event.get("item")
-        if event.get("type") == "item.completed" and isinstance(item, dict) and item.get("type") == "agent_message":
-            text = item.get("text")
-            if isinstance(text, str) and text.strip():
-                responses.append(text.strip())
+    diagnostics: list[str] = []
+
+    process = subprocess.Popen(
+        command,
+        cwd=ROOT,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        start_new_session=True,
+    )
+    with PROCESS_LOCK:
+        ACTIVE_PROCESSES[turn_id] = process
+        cancelled = turn_id in CANCELLED_TURNS
+    if cancelled:
+        terminate_process(process)
+
+    timed_out = threading.Event()
+
+    def stop_after_timeout() -> None:
+        if process.poll() is None:
+            timed_out.set()
+            terminate_process(process)
+
+    timer = threading.Timer(900, stop_after_timeout)
+    timer.daemon = True
+    timer.start()
+    try:
+        if process.stdin is not None:
+            try:
+                process.stdin.write(prompt)
+                process.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass
+        update_live_thread(thread_id=chat_thread["id"], turn_id=turn_id, activity="Opening the study session…")
+        if process.stdout is not None:
+            for raw_line in process.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    diagnostics.append(line)
+                    continue
+                event_type = str(event.get("type") or "")
+                if event_type == "thread.started":
+                    session_id = str(event.get("thread_id") or session_id)
+                    update_live_thread(
+                        thread_id=chat_thread["id"],
+                        turn_id=turn_id,
+                        provider_session_id=session_id,
+                        activity="Reading the assigned course material…",
+                    )
+                elif event_type == "turn.started":
+                    update_live_thread(thread_id=chat_thread["id"], turn_id=turn_id, activity="Reading the assigned course material…")
+
+                item = event.get("item")
+                if not isinstance(item, dict):
+                    continue
+                item_type = str(item.get("type") or "")
+                if event_type == "item.completed" and item_type == "agent_message":
+                    text = item.get("text")
+                    if isinstance(text, str) and text.strip():
+                        response = text.strip()
+                        responses.append(response)
+                        update_live_thread(
+                            thread_id=chat_thread["id"],
+                            turn_id=turn_id,
+                            streaming_response=response,
+                            activity="Continuing the lesson…",
+                        )
+                elif item_type in {"command_execution", "mcp_tool_call", "web_search"}:
+                    update_live_thread(thread_id=chat_thread["id"], turn_id=turn_id, activity="Loading the material needed for this lesson…")
+                elif item_type == "reasoning" and not responses:
+                    update_live_thread(thread_id=chat_thread["id"], turn_id=turn_id, activity="Planning the explanation…")
+        returncode = process.wait()
+    finally:
+        timer.cancel()
+        with PROCESS_LOCK:
+            ACTIVE_PROCESSES.pop(turn_id, None)
+            CANCELLED_TURNS.discard(turn_id)
+    if timed_out.is_set():
+        raise RuntimeError("The provider response timed out")
     if returncode != 0:
-        raise RuntimeError(stderr.strip() or "Codex could not complete this turn")
+        detail = "\n".join(diagnostics[-20:]).strip()
+        raise RuntimeError(detail or "Codex could not complete this turn")
     return session_id, responses[-1] if responses else ""
 
 
