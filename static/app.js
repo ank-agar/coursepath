@@ -503,7 +503,15 @@ function renderPaper(paper) {
     const course = state.data.courses.find((candidate) => candidate.id === button.dataset.paperStudyCourse);
     const section = course?.sections.find((candidate) => candidate.id === button.dataset.paperStudySection);
     if (!course || !section) return toast("That course section is no longer available");
-    prepareStudy(course.id, section.end_page - section.start_page + 1, [section.id]);
+    const recommendation = recommendations.find((item) => item.section_id === section.id && item.course_id === course.id);
+    prepareStudy(course.id, section.end_page - section.start_page + 1, [section.id], recommendation ? {
+      paper_title: paper.title,
+      priority: recommendation.priority,
+      reason: recommendation.reason,
+      concepts: recommendation.concepts,
+      confidence: recommendation.confidence,
+      study_order: recommendation.study_order,
+    } : null);
   }));
   document.querySelectorAll("[data-study-topic]").forEach((button) => button.addEventListener("click", async () => {
     const topic = paper.uncovered_prerequisites?.[Number(button.dataset.studyTopic)];
@@ -1314,14 +1322,22 @@ async function loadState(silent = false) {
   finally { if (stateLoadInFlight === task) stateLoadInFlight = null; }
 }
 
-async function prepareStudy(courseId, pages, sectionIds = []) {
+async function prepareStudy(courseId, pages, sectionIds = [], studyContext = null) {
   try {
-    const result = await request("/api/sessions/prepare", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ course_id: courseId, pages, include_review: true, section_ids: sectionIds }) });
+    const result = await request("/api/sessions/prepare", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ course_id: courseId, pages, include_review: true, section_ids: sectionIds, study_context: studyContext }) });
     const course = state.data.courses.find((item) => item.id === courseId);
     showHandoff(result.prompt, "Study chat ready", {
       title: studyChatTitle(course, result.sections),
       course_id: courseId,
       section_ids: result.sections.map((section) => section.id),
+      portable_prompt: result.portable_prompt,
+      portable_char_count: result.portable_char_count,
+      excerpt_pdf_path: result.excerpt_pdf_path,
+      excerpt_pdf_name: result.excerpt_pdf_name,
+      excerpt_pdf_url: result.excerpt_pdf_url,
+      excerpt_page_count: result.excerpt_page_count,
+      excerpt_page_label: result.excerpt_page_label,
+      excerpt_error: result.excerpt_error,
     });
     await loadState(true);
   } catch (error) { toast(error.message); }
@@ -1355,6 +1371,17 @@ function showHandoff(prompt, title = "Ready for Codex", metadata = {}) {
   state.launchTeachingStyle ||= styleFromPreset("my-learning-style");
   el("handoffTitle").textContent = title;
   el("handoffPrompt").value = prompt;
+  const attachment = el("handoffAttachment");
+  const hasExcerpt = Boolean(metadata.excerpt_pdf_path);
+  attachment.hidden = !hasExcerpt;
+  el("handoffPdfName").textContent = metadata.excerpt_pdf_name || "Lesson excerpt.pdf";
+  el("handoffPdfPages").textContent = metadata.excerpt_page_label || "Assigned pages";
+  el("revealHandoffPdf").disabled = !hasExcerpt;
+  el("handoffCopyNote").textContent = hasExcerpt
+    ? "For a website or mobile chat: copy the prompt, show the lesson PDF in Finder, then drag the PDF into ChatGPT or Claude and paste the prompt."
+    : metadata.excerpt_error
+      ? `Coursepath could not make the lesson PDF: ${metadata.excerpt_error}`
+      : "Copy this prompt to use it outside Coursepath.";
   setStyleEditor("launch", state.launchTeachingStyle);
   el("launchPromptPreview").value = [prompt.trim(), teachingPrompt(state.launchTeachingStyle)].filter(Boolean).join("\n\n");
   updateProviderButtons();
@@ -1643,10 +1670,31 @@ el("openWebHandoff").addEventListener("click", async () => {
     : `Opened ${target === "claude" ? "Claude" : "ChatGPT"}, but copying failed. Copy the prompt manually from the box.`;
 });
 el("copyHandoff").addEventListener("click", async () => {
-  await navigator.clipboard.writeText(el("launchPromptPreview").value);
+  const visiblePrompt = el("launchPromptPreview").value.trim();
+  const marker = "Teaching instructions:";
+  const teachingStart = visiblePrompt.lastIndexOf(marker);
+  const visibleTeachingInstructions = teachingStart >= 0
+    ? visiblePrompt.slice(teachingStart).trim()
+    : teachingPrompt(collectStyleEditor("launch")).trim();
+  const portableBase = String(state.activeHandoff?.portable_prompt || "").trim();
+  const prompt = portableBase
+    ? [portableBase, visibleTeachingInstructions].filter(Boolean).join("\n\n")
+    : visiblePrompt;
+  await navigator.clipboard.writeText(prompt);
   el("copyHandoff").textContent = "Copied";
-  toast("Full visible prompt copied");
-  setTimeout(() => { el("copyHandoff").textContent = "Copy handoff"; }, 1800);
+  toast(portableBase
+    ? "Prompt copied — attach the lesson PDF in the website chat"
+    : "Full visible prompt copied");
+  setTimeout(() => { el("copyHandoff").textContent = "Copy prompt"; }, 1800);
+});
+el("revealHandoffPdf").addEventListener("click", () => {
+  const path = state.activeHandoff?.excerpt_pdf_path;
+  if (!path) return;
+  if (window.webkit?.messageHandlers?.revealFile) {
+    window.webkit.messageHandlers.revealFile.postMessage(path);
+  } else if (state.activeHandoff?.excerpt_pdf_url) {
+    window.open(state.activeHandoff.excerpt_pdf_url, "_blank");
+  }
 });
 el("startChatGPT").addEventListener("click", () => startProviderChat("chatgpt"));
 el("startClaude").addEventListener("click", () => startProviderChat("claude"));

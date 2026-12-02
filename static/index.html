@@ -119,7 +119,13 @@
           <button class="button provider-button" id="startChatGPT"><span class="provider-mark">◎</span>Start locally with Codex</button>
           <button class="button provider-button" id="startClaude"><span class="provider-mark">A</span>Start locally with Claude Code</button>
         </div>
-        <div class="dialog-actions"><button class="button ghost" id="closeHandoffSecondary">Done</button><button class="button ghost" id="copyHandoff">Copy handoff</button></div>
+        <div class="handoff-attachment" id="handoffAttachment" hidden>
+          <span class="handoff-pdf-mark">PDF</span>
+          <div><strong id="handoffPdfName"></strong><span id="handoffPdfPages"></span></div>
+          <button class="button ghost small" id="revealHandoffPdf" type="button">Show in Finder</button>
+        </div>
+        <p class="form-note handoff-copy-note" id="handoffCopyNote">For a website or mobile chat: copy the prompt, show the lesson PDF in Finder, then drag the PDF into ChatGPT or Claude and paste the prompt.</p>
+        <div class="dialog-actions"><button class="button ghost" id="closeHandoffSecondary">Done</button><button class="button ghost" id="copyHandoff">Copy prompt</button></div>
       </div>
     </dialog>
 

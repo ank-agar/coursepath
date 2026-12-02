@@ -13,7 +13,7 @@ It keeps the durable state that individual study chats should not have to carry:
 - research-paper prerequisite maps linked back to course pages;
 - standalone teaching chats for prerequisites outside the imported courses;
 - searchable, renameable, and archivable chats;
-- a portable handoff into real ChatGPT or Claude web chats for mobile continuation;
+- portable prompts plus page-sliced lesson PDFs for real ChatGPT or Claude web chats;
 - daily local snapshots of learning state;
 - automatic evening dark mode with a persistent sun/moon override.
 
@@ -25,6 +25,7 @@ Coursepath uses the Codex and Claude Code command-line logins already present on
 - Xcode Command Line Tools, including Swift (`xcode-select --install`);
 - Python 3;
 - [Poppler](https://poppler.freedesktop.org/) for `pdfinfo` and `pdftotext` (`brew install poppler`);
+- PDFtk (`brew install pdftk-java`) or Ghostscript (`brew install ghostscript`) for page-sliced website handoffs;
 - [Codex CLI](https://developers.openai.com/codex/cli/) and/or [Claude Code](https://docs.anthropic.com/en/docs/claude-code), signed in to the provider you want to use.
 
 Provider usage is governed by the account and plan connected to each CLI.
@@ -51,7 +52,7 @@ python3 tracker.py serve --open
 ## Workflow
 
 1. Import a course reader. Coursepath uses the PDF table of contents to create a topic-aware course map when possible.
-2. Choose a section or page range, inspect the exact teaching prompt, and start a fresh local Codex or Claude Code study chat.
+2. Choose a section or page range and inspect the exact teaching prompt. Start a local Codex/Claude Code chat, or use **Copy prompt** and **Show in Finder** to attach the automatically sliced lesson PDF to a normal ChatGPT or Claude website chat.
 3. Continue the conversation inside Coursepath. Teaching controls insert their exact instructions into the composer, provider sessions are resumable, and **Stop** terminates an active response.
 4. Import a research paper and run a prerequisite analysis. Coursepath shows a minimal page-level learning path across your courses, including dependency order and material not covered by them.
 

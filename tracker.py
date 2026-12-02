@@ -48,7 +48,7 @@ PROCESS_LOCK = threading.RLock()
 ACTIVE_PROCESSES: dict[str, subprocess.Popen[str]] = {}
 CANCELLED_TURNS: set[str] = set()
 VALID_STATUSES = {"unstarted", "studying", "covered", "mastered"}
-RUNTIME_VERSION = 32
+RUNTIME_VERSION = 34
 
 TEACHING_FEATURES = {
     "foundations": "Teach from the conceptual basics upward so nothing feels like a leap. Briefly review relevant material Coursepath shows the learner has already covered or mastered, then use it as the base for what comes next.",
@@ -1441,11 +1441,151 @@ def choose_next_sections(course: dict[str, Any], target_pages: int) -> list[dict
     return selected
 
 
+def section_teaching_depth(section: dict[str, Any]) -> str:
+    """Describe how much teaching a portable lesson should devote to a section."""
+    status = str(section.get("status") or "unstarted")
+    if status == "mastered":
+        return (
+            "Use as established background. Start with a brief retrieval/application check, "
+            "then reteach only if that check reveals a gap."
+        )
+    if status == "covered":
+        return (
+            "Review briefly, then deepen to application-level understanding. Focus on gaps and "
+            "require successful retrieval or application before treating it as mastered."
+        )
+    if status == "studying":
+        return (
+            "Resume in depth. First establish what is already understood, then close the remaining "
+            "gaps without needlessly restarting the section."
+        )
+    return (
+        "Teach in depth from the conceptual foundations through the level needed to reason with and "
+        "apply the material; do not assume prior knowledge beyond the progress context below."
+    )
+
+
+def splice_study_pdf(
+    course: dict[str, Any],
+    selected: list[dict[str, Any]],
+    destination: Path,
+) -> tuple[Path, int, int]:
+    """Write the selected contiguous page span to a small handoff PDF."""
+    source = resolve_material_path(str(course["source_path"]))
+    if not source.exists():
+        raise ValueError("The course PDF could not be found")
+    start_page = min(int(section["start_page"]) for section in selected)
+    end_page = max(int(section["end_page"]) for section in selected)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    partial = destination.with_suffix(".partial.pdf")
+
+    pdftk_candidates = [
+        shutil.which("pdftk"),
+        "/opt/homebrew/bin/pdftk",
+        "/usr/local/bin/pdftk",
+    ]
+    pdftk = next((candidate for candidate in pdftk_candidates if candidate and Path(candidate).exists()), None)
+    if pdftk:
+        command = [pdftk, str(source), "cat", f"{start_page}-{end_page}", "output", str(partial)]
+    else:
+        gs_candidates = [shutil.which("gs"), "/opt/homebrew/bin/gs", "/usr/local/bin/gs"]
+        gs = next((candidate for candidate in gs_candidates if candidate and Path(candidate).exists()), None)
+        if not gs:
+            raise RuntimeError("Coursepath needs PDFtk or Ghostscript to make the lesson PDF")
+        command = [
+            gs,
+            "-q",
+            "-dNOPAUSE",
+            "-dBATCH",
+            "-dSAFER",
+            "-sDEVICE=pdfwrite",
+            f"-dFirstPage={start_page}",
+            f"-dLastPage={end_page}",
+            f"-sOutputFile={partial}",
+            str(source),
+        ]
+    completed = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    if completed.returncode != 0 or not partial.exists() or partial.stat().st_size == 0:
+        detail = (completed.stderr or completed.stdout or "PDF extraction failed").strip()
+        raise RuntimeError(detail[-500:])
+    os.replace(partial, destination)
+    return destination, start_page, end_page
+
+
+def build_portable_study_packet(
+    course: dict[str, Any],
+    selected: list[dict[str, Any]],
+    recent_sessions: list[dict[str, Any]],
+    include_review: bool,
+    study_context: dict[str, Any] | None = None,
+) -> str:
+    """Build a self-contained prompt that works outside the local Coursepath app."""
+    context = study_context if isinstance(study_context, dict) else {}
+    priority = str(context.get("priority") or "").lower()
+    paper_depth = {
+        "required": "Required for the target paper: teach to durable working understanding and application, not just recognition.",
+        "helpful": "Helpful for the target paper: establish a functional understanding of the named concepts, then go deeper where my answers expose a gap.",
+        "optional": "Optional enrichment for the target paper: give a concise conceptual treatment unless I ask to go deeper.",
+    }.get(priority)
+    assignments = "\n".join(
+        f"- `{section['id']}` — {section['title']} (PDF pages {section['start_page']}–{section['end_page']})\n"
+        f"  - Current Coursepath status: {section.get('status', 'unstarted')}\n"
+        f"  - Teaching depth: {paper_depth or section_teaching_depth(section)}\n"
+        f"  - Progress-aware handling: {section_teaching_depth(section)}"
+        for section in selected
+    )
+    recent_lines = "\n".join(
+        f"- {portable_message_text(session.get('summary') or 'Prior Coursepath session')}"
+        for session in recent_sessions
+    ) or "- No prior Coursepath session summaries are recorded."
+    review_instruction = (
+        "Begin with a short retrieval review based on the progress summaries, then calibrate the lesson "
+        "to what I actually remember."
+        if include_review
+        else "Skip the opening retrieval review unless a prerequisite gap becomes apparent."
+    )
+    paper_context = ""
+    if context:
+        concepts = context.get("concepts") if isinstance(context.get("concepts"), list) else []
+        concept_line = ", ".join(portable_message_text(item) for item in concepts if str(item).strip())
+        paper_context = f"""
+# Why this material was assigned
+
+- Target paper: {portable_message_text(context.get('paper_title') or 'Research paper')}
+- Priority: {portable_message_text(priority or 'unspecified')}
+- Reason: {portable_message_text(context.get('reason') or 'This material supports understanding of the paper.')}
+- Concepts to emphasize: {concept_line or 'Use the assigned section title and source material to determine the central concepts.'}
+"""
+    return f"""Teach me the assigned course material using the PDF excerpt attached to this message.
+
+# Course and goal
+
+- Course: {portable_message_text(course.get('code'))} — {portable_message_text(course.get('name'))}
+- Goal: understand the assigned material well enough to explain it, reason with it, and apply it—not merely recognize that I have seen it.
+- {review_instruction}
+- Teach interactively in coherent pieces and pause for my answers before moving on.
+- Diagnose misconceptions instead of immediately revealing answers.
+- Treat the attached PDF excerpt as the source material. Preserve important notation, diagrams, and distinctions, but organize the teaching rather than reciting it page by page.
+- This handoff is meant to make mobile/on-the-go study useful. Prioritize the core ideas and intuition; it is fine if this chat does not cover every detail in the excerpt.
+
+# Assigned material and teaching depth
+
+{assignments}
+{paper_context}
+
+# Recent learning context
+
+{recent_lines}
+
+Start the lesson now. Briefly tell me the route you will take, then begin with the retrieval review or first concept as directed above."""
+
+
 def prepare_study_handoff(
     course_id: str,
     target_pages: int,
     include_review: bool = True,
     section_ids: list[str] | None = None,
+    study_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     state = read_state()
     course = find_course(state, course_id)
@@ -1460,6 +1600,10 @@ def prepare_study_handoff(
     recent_sessions = [session for session in state["sessions"] if session["course_id"] == course_id][-2:]
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     handoff_path = HANDOFF_DIR / f"{stamp}-{course_id}-study.md"
+    excerpt_start = min(int(section["start_page"]) for section in selected)
+    excerpt_end = max(int(section["end_page"]) for section in selected)
+    excerpt_name = f"{stamp}-{course_id}-pages-{excerpt_start}-{excerpt_end}.pdf"
+    excerpt_path = HANDOFF_DIR / excerpt_name
     section_lines = "\n".join(
         f"- `{section['id']}` — {section['title']} (PDF pages {section['start_page']}–{section['end_page']})"
         for section in selected
@@ -1469,6 +1613,18 @@ def prepare_study_handoff(
         recent_lines = "- No prior sessions recorded."
     content = f"""# Prepared study session: {course['code']}\n\nCourse: {course['name']}\nCourse ID: `{course_id}`\nPDF: `{resolve_material_path(course['source_path'])}`\nPage text: `{(MATERIALS_DIR / 'courses' / course_id / 'pages').resolve()}`\n\n## Assigned material\n\n{section_lines}\n\n## Recent session summaries\n\n{recent_lines}\n\n## Session contract\n\n- {'Start with a short retrieval review based on the recent summaries.' if include_review else 'Skip the retrieval review unless a prerequisite gap appears.'}\n- Teach interactively and pause for the learner's answers.\n- Load only the assigned page files plus narrowly needed prerequisites.\n- Do not mark exposure as mastery.\n- At the end, record covered and genuinely mastered sections with `tracker.py record-session`.\n"""
     handoff_path.write_text(content, encoding="utf-8")
+    excerpt_error = ""
+    try:
+        excerpt_path, excerpt_start, excerpt_end = splice_study_pdf(course, selected, excerpt_path)
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
+        excerpt_error = str(error)
+    portable_prompt = build_portable_study_packet(
+        course,
+        selected,
+        recent_sessions,
+        include_review,
+        study_context,
+    )
     prompt = (
         f"Start the prepared Coursepath study session in `{handoff_path.resolve()}`. "
         "Follow the project AGENTS.md teaching workflow, begin with the requested review, "
@@ -1476,6 +1632,14 @@ def prepare_study_handoff(
     )
     return {
         "prompt": prompt,
+        "portable_prompt": portable_prompt,
+        "portable_char_count": len(portable_prompt),
+        "excerpt_pdf_path": str(excerpt_path.resolve()) if not excerpt_error else "",
+        "excerpt_pdf_name": excerpt_name if not excerpt_error else "",
+        "excerpt_pdf_url": f"/api/handoffs/{urllib.parse.quote(excerpt_name)}" if not excerpt_error else "",
+        "excerpt_page_count": excerpt_end - excerpt_start + 1,
+        "excerpt_page_label": f"PDF pages {excerpt_start}–{excerpt_end}",
+        "excerpt_error": excerpt_error,
         "handoff_path": str(handoff_path.resolve()),
         "sections": selected,
     }
@@ -1808,6 +1972,15 @@ class CoursepathHandler(BaseHTTPRequestHandler):
                 paper = find_paper(state, urllib.parse.unquote(match.group(1)))
                 self.serve_file(resolve_material_path(paper["source_path"]))
                 return
+            match = re.fullmatch(r"/api/handoffs/([^/]+\.pdf)", path)
+            if match:
+                filename = urllib.parse.unquote(match.group(1))
+                candidate = (HANDOFF_DIR / filename).resolve()
+                if HANDOFF_DIR.resolve() not in candidate.parents:
+                    self.send_error(HTTPStatus.FORBIDDEN)
+                    return
+                self.serve_file(candidate)
+                return
             if path == "/":
                 self.serve_file(STATIC_DIR / "index.html")
                 return
@@ -1863,6 +2036,7 @@ class CoursepathHandler(BaseHTTPRequestHandler):
                     int(payload.get("pages", 10)),
                     bool(payload.get("include_review", True)),
                     [str(item) for item in payload.get("section_ids", [])],
+                    payload.get("study_context") if isinstance(payload.get("study_context"), dict) else None,
                 )
                 self.send_json(result, 201)
                 return

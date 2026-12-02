@@ -5,6 +5,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 import tracker
 
@@ -25,6 +26,8 @@ class MobileHandoffTests(unittest.TestCase):
             "id": "cs-test",
             "code": "CS TEST",
             "name": "Testing Coursepath",
+            "page_count": 5,
+            "source_path": "courses/cs-test/source.pdf",
             "sections": [{
                 "id": self.section_id,
                 "title": "Lecture 1",
@@ -33,6 +36,13 @@ class MobileHandoffTests(unittest.TestCase):
                 "status": "studying",
             }],
         }]
+        pages = tracker.MATERIALS_DIR / "courses" / "cs-test" / "pages"
+        pages.mkdir(parents=True)
+        for page in range(1, 6):
+            (pages / f"{page:04d}.txt").write_text(
+                f"Lecture source page {page}: invariants preserve a required property.",
+                encoding="utf-8",
+            )
         state["threads"] = [{
             "id": self.thread_id,
             "title": "CS TEST · Lecture 1",
@@ -78,6 +88,54 @@ class MobileHandoffTests(unittest.TestCase):
         self.assertIn("What does an invariant guarantee?", handoff["prompt"])
         self.assertLessEqual(handoff["char_count"], 11_500)
         self.assertLessEqual(len(handoff["open_url"]), 13_100)
+
+    def test_initial_study_handoff_contains_pdf_attachment_and_teaching_depth(self):
+        excerpt = tracker.HANDOFF_DIR / "lesson.pdf"
+        with mock.patch.object(tracker, "splice_study_pdf", return_value=(excerpt, 1, 5)):
+            result = tracker.prepare_study_handoff(
+                "cs-test",
+                target_pages=5,
+                include_review=True,
+                section_ids=[self.section_id],
+            )
+        portable = result["portable_prompt"]
+        self.assertIn("PDF excerpt attached", portable)
+        self.assertNotIn("Lecture source page", portable)
+        self.assertIn("Teaching depth:", portable)
+        self.assertIn("Resume in depth", portable)
+        self.assertIn("Current Coursepath status: studying", portable)
+        self.assertNotIn("/Users/", portable)
+        self.assertNotIn("AGENTS.md", portable)
+        self.assertEqual(result["excerpt_pdf_path"], str(excerpt.resolve()))
+        self.assertEqual(result["excerpt_page_count"], 5)
+        self.assertEqual(result["portable_char_count"], len(portable))
+
+    def test_study_depth_uses_mastered_material_as_a_base(self):
+        section = {"status": "mastered"}
+        self.assertIn("established background", tracker.section_teaching_depth(section))
+
+    def test_paper_study_handoff_preserves_priority_reason_and_concepts(self):
+        with mock.patch.object(
+            tracker,
+            "splice_study_pdf",
+            return_value=(tracker.HANDOFF_DIR / "paper-lesson.pdf", 1, 5),
+        ):
+            result = tracker.prepare_study_handoff(
+                "cs-test",
+                target_pages=5,
+                section_ids=[self.section_id],
+                study_context={
+                    "paper_title": "A Test Paper",
+                    "priority": "required",
+                    "reason": "The method depends on loop invariants.",
+                    "concepts": ["invariants", "correctness"],
+                },
+            )
+        portable = result["portable_prompt"]
+        self.assertIn("Target paper: A Test Paper", portable)
+        self.assertIn("Priority: required", portable)
+        self.assertIn("teach to durable working understanding", portable)
+        self.assertIn("invariants, correctness", portable)
 
     def test_claude_handoff_opens_in_default_browser(self):
         handoff = tracker.build_web_handoff(self.thread_id, "claude")

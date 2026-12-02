@@ -119,6 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         configuration.userContentController.add(self, name: "theme")
         configuration.userContentController.add(self, name: "storageLocation")
         configuration.userContentController.add(self, name: "openExternal")
+        configuration.userContentController.add(self, name: "revealFile")
         webView = WKWebView(frame: frame, configuration: configuration)
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -157,7 +158,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
         if message.name == "openExternal", let rawURL = message.body as? String {
             openExternalURL(rawURL)
+            return
         }
+        if message.name == "revealFile", let rawPath = message.body as? String {
+            revealFileInFinder(rawPath)
+        }
+    }
+
+    private func revealFileInFinder(_ rawPath: String) {
+        let url = URL(fileURLWithPath: rawPath).standardizedFileURL
+        guard url.pathExtension.lowercased() == "pdf",
+              FileManager.default.fileExists(atPath: url.path) else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     private func openExternalURL(_ rawURL: String) {

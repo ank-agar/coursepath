@@ -316,6 +316,13 @@ dialog::backdrop { background: rgba(0, 0, 0, .3); backdrop-filter: blur(3px); }
 .provider-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
 .provider-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; }
 .provider-mark { display: grid; place-items: center; width: 20px; height: 20px; border: 1px solid var(--line-strong); border-radius: 50%; font-size: .72rem; font-weight: 700; }
+.handoff-attachment { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 11px; margin-top: 12px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.handoff-attachment[hidden] { display: none; }
+.handoff-pdf-mark { display: grid; place-items: center; width: 35px; height: 35px; border-radius: 6px; background: #a43f35; color: #fff; font-size: .63rem; font-weight: 800; letter-spacing: .04em; }
+.handoff-attachment strong, .handoff-attachment span { display: block; }
+.handoff-attachment strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .82rem; }
+.handoff-attachment div > span { margin-top: 2px; color: var(--muted); font-size: .72rem; }
+.handoff-copy-note { margin: 10px 1px 0; }
 .account-list { border-top: 1px solid var(--line); }
 .account-row { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 15px 2px; border-bottom: 1px solid var(--line); }
 .account-row strong { display: block; font-size: .95rem; }

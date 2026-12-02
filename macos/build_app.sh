@@ -43,6 +43,12 @@ cp -R "$PROJECT_ROOT/templates" "$RUNTIME_SEED/templates"
 mkdir -p "$RUNTIME_SEED/data/courses" "$RUNTIME_SEED/data/papers"
 
 cp "$PROJECT_ROOT/macos/Info.plist" "$CONTENTS/Info.plist"
+RUNTIME_VERSION="$(sed -n 's/^RUNTIME_VERSION = \([0-9][0-9]*\)$/\1/p' "$PROJECT_ROOT/tracker.py")"
+if [[ -z "$RUNTIME_VERSION" ]]; then
+  echo "Could not read RUNTIME_VERSION from tracker.py" >&2
+  exit 1
+fi
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $RUNTIME_VERSION" "$CONTENTS/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CoursepathProjectRoot " "$CONTENTS/Info.plist"
 # Use macOS's command-line Python for the tiny local service. Homebrew's
 # framework build launches through Python.app and can be delayed by macOS when
