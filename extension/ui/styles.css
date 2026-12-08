@@ -67,6 +67,7 @@ a { color: var(--blue); }
 .icon-button:hover { background: var(--surface-hover); color: var(--text); }
 
 main { padding: 10px 12px 24px; display: grid; gap: 12px; }
+.bridge-idle-copy { margin: 2px 2px 0; color: var(--muted); font-size: .82rem; line-height: 1.5; }
 .section-title { margin: 4px 0 2px; font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
 
 .card { border: 1px solid var(--line); border-radius: 9px; background: var(--surface); padding: 10px 12px; display: grid; gap: 8px; }
@@ -140,6 +141,12 @@ textarea { resize: vertical; min-height: 120px; font-family: ui-monospace, Menlo
 .save-prompt { display: grid; gap: 6px; padding: 8px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--amber) 40%, transparent); background: var(--amber-bg); }
 .error-text { font-size: .8rem; padding: 6px 8px; border-radius: 6px; background: var(--red-bg); }
 .fallbacks { border-top: 1px dashed var(--line); padding-top: 8px; }
+.compact-launch { gap: 7px; }
+.compact-launch .actions { margin-top: 2px; }
+.error-text-inline { color: var(--red); }
+.launch-help { border-top: 1px solid var(--line); padding-top: 7px; color: var(--muted); font-size: .8rem; }
+.launch-help summary { cursor: pointer; color: var(--text); font-weight: 600; }
+.launch-help .steps { margin-top: 8px; }
 
 .empty { color: var(--muted); font-size: .85rem; text-align: center; padding: 14px 6px; }
 .copy-sheet { position: fixed; inset: auto 12px 12px 12px; z-index: 5; box-shadow: 0 8px 30px rgba(0, 0, 0, .18); }

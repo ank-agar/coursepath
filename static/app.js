@@ -303,7 +303,7 @@ function setStyleEditor(scope, value) {
   if (!preset || !chips) return;
   preset.innerHTML = styleOptions();
   preset.value = STYLE_PRESETS[style.preset] ? style.preset : "custom";
-  chips.innerHTML = STYLE_FEATURES.map(([id, label]) => `<button type="button" class="style-chip" data-style-feature="${id}" aria-pressed="${Boolean(style.features?.[id])}">${label}</button>`).join("");
+  chips.innerHTML = STYLE_FEATURES.map(([id, label]) => `<label class="style-check"><input type="checkbox" data-style-feature="${id}" ${style.features?.[id] ? "checked" : ""} /><span>${label}</span></label>`).join("");
   if (custom) custom.value = style.custom || "";
   preset.onchange = () => {
     if (preset.value !== "custom") {
@@ -311,8 +311,7 @@ function setStyleEditor(scope, value) {
       styleEditorChanged(scope);
     }
   };
-  chips.querySelectorAll("[data-style-feature]").forEach((button) => button.addEventListener("click", () => {
-    button.setAttribute("aria-pressed", button.getAttribute("aria-pressed") !== "true" ? "true" : "false");
+  chips.querySelectorAll("[data-style-feature]").forEach((checkbox) => checkbox.addEventListener("change", () => {
     preset.value = "custom";
     styleEditorChanged(scope);
   }));
@@ -323,8 +322,8 @@ function collectStyleEditor(scope) {
   const preset = el(`${scope}StylePreset`);
   const custom = el(`${scope}StyleCustom`);
   const features = {};
-  el(`${scope}StyleChips`)?.querySelectorAll("[data-style-feature]").forEach((button) => {
-    features[button.dataset.styleFeature] = button.getAttribute("aria-pressed") === "true";
+  el(`${scope}StyleChips`)?.querySelectorAll("[data-style-feature]").forEach((checkbox) => {
+    features[checkbox.dataset.styleFeature] = checkbox.checked;
   });
   return { preset: preset?.value || "custom", features, custom: custom?.value.trim() || "" };
 }
@@ -1033,8 +1032,10 @@ function renderThread(chatThread) {
     <form class="chat-composer" id="chatComposer">
       <div class="composer-style-panel" id="composerStylePanel" role="region" aria-label="Teaching prompt controls" hidden>
         <div class="style-toolbar"><label for="threadStylePreset">Add teaching instructions</label><select id="threadStylePreset" aria-label="Teaching style preset"></select></div>
-        <div class="style-chips" id="threadStyleChips"></div>
-        <p class="style-note">These buttons edit the text below. You can type in it too.</p>
+        <div class="style-checklist" id="threadStyleChips"></div>
+        <label class="style-custom-label" for="threadStyleCustom">Anything else?</label>
+        <input id="threadStyleCustom" class="style-custom" placeholder="e.g. relate examples to tomato farming" />
+        <p class="style-note">Checked options are added to the text below. You can edit it before adding it to your message.</p>
         <label class="prompt-preview-label" for="threadStylePrompt">Text to add to your message</label>
         <textarea class="prompt-preview compact" id="threadStylePrompt" rows="7" spellcheck="true"></textarea>
         <div class="style-actions"><button class="button small primary" type="button" id="insertTeachingPrompt">Add to message</button></div>
@@ -1397,12 +1398,16 @@ function showHandoff(prompt, title = "Ready for Codex", metadata = {}, studyTopi
   state.activeTopic = studyTopic?.topic ? studyTopic : null;
   state.showArchivedChats = false;
   state.pendingUnlinkId = null;
-  el("handoffSubtitle").textContent = state.activeTopic
-    ? "Start a fresh real chat, continue a saved one, or study in a contained Coursepath chat."
-    : "Choose how you want this lesson taught, then start it.";
+  el("handoffSubtitle").textContent = "Choose a teaching style, then start the lesson.";
   el("threadPurpose").value = "";
   el("attachChatUrl").value = "";
   el("attachChatDetails").open = false;
+  el("handoffChatHistory")?.removeAttribute("open");
+  el("handoffPromptDetails")?.removeAttribute("open");
+  el("containedChatDetails")?.removeAttribute("open");
+  el("handoffProgress")?.removeAttribute("open");
+  el("manualHandoffDetails")?.removeAttribute("open");
+  el("handoffOtherOptions")?.removeAttribute("open");
   el("browserChatStatus").textContent = "";
   state.launchTeachingStyle ||= styleFromPreset("my-learning-style");
   el("handoffTitle").textContent = title;
@@ -1642,7 +1647,9 @@ function renderBrowserChatChoices() {
   const pill = el("bridgeChoiceStatus");
   pill.textContent = paired ? "Recommended" : unavailable ? "Extension unavailable" : state.bridge ? "Extension not paired" : "Checking extension…";
   pill.classList.toggle("ready", paired);
-  const pairedNote = active.topic.kind === "concept" ? BridgeUI.COPY.pairedConceptNote : BridgeUI.COPY.pairedNote;
+  const pairedNote = active.topic.kind === "concept"
+    ? "Coursepath will add the lesson prompt to a new chat. Review it there, then press Send."
+    : "Coursepath will add the lesson prompt and PDF to a new chat. Review it there, then press Send.";
   el("browserChatNote").textContent = paired ? pairedNote : unavailable ? BridgeUI.COPY.unavailableNote : BridgeUI.COPY.unpairedNote;
   el("openBridgeSetup").hidden = paired || !state.bridge;
   el("contextGuidance").textContent = BridgeUI.COPY.contextGuidance;
@@ -1857,7 +1864,7 @@ function renderTopicProgress() {
   box.hidden = !topic;
   if (!topic) { box.innerHTML = ""; return; }
   if (topic.kind !== "sections") {
-    box.innerHTML = `<div class="study-choice-heading"><h3 id="handoffProgressTitle">Progress</h3></div><p class="study-choice-note">${escapeHtml(BridgeUI.COPY.conceptProgress)}</p>`;
+    box.innerHTML = `<summary>Progress</summary><p class="study-choice-note">${escapeHtml(BridgeUI.COPY.conceptProgress)}</p>`;
     return;
   }
   const { sections } = topicSections(topic);
@@ -1865,7 +1872,7 @@ function renderTopicProgress() {
   const needsMastered = sections.filter((section) => section.status !== "mastered");
   const confirmed = el("masteryConfirm")?.checked && needsMastered.length > 0;
   box.innerHTML = `
-    <div class="study-choice-heading"><h3 id="handoffProgressTitle">Progress</h3></div>
+    <summary>Progress</summary>
     <ul class="topic-progress-list">${sections.map((section) => `<li><span class="status-block ${section.status}" aria-hidden="true"></span><span>${escapeHtml(section.title)}</span><b class="path-status ${section.status}">${escapeHtml(statusLabel(section.status))}</b></li>`).join("")}</ul>
     <p class="study-choice-note">${escapeHtml(BridgeUI.COPY.masteryRule)} Covered appears as Done in your course map.</p>
     <label class="mastery-confirm"><input type="checkbox" id="masteryConfirm" ${confirmed ? "checked" : ""} ${needsMastered.length ? "" : "disabled"} /> I answered substantive retrieval or application questions on this material correctly.</label>

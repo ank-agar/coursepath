@@ -66,10 +66,8 @@
 
   async function loadState(refresh = false) {
     try {
-      const wasConnected = connected();
       view.state = await send("cp:state", { refresh });
       renderChrome();
-      if (connected() && (!wasConnected || !view.topicsLoaded)) await loadTopics();
     } catch (error) {
       notify(error.message);
     }
@@ -109,9 +107,9 @@
     }
     els.footer.hidden = !isPopup;
     renderSetup();
-    renderCurrentTab();
+    els.currentTab.hidden = true;
     renderLaunches();
-    els.browse.hidden = !ok;
+    els.browse.hidden = true;
   }
 
   function renderSetup() {
@@ -181,9 +179,9 @@
     const cards = [];
     for (const pending of state.pending || []) cards.push(pendingCard(pending));
     for (const launch of state.launches || []) cards.push(launchCard(launch));
-    els.launchArea.replaceChildren(
-      ...(cards.length ? [h("p", { class: "section-title", text: "Launches" }), h("div", { class: "topic-list" }, cards)] : [])
-    );
+    els.launchArea.replaceChildren(...(cards.length
+      ? [h("p", { class: "section-title", text: "Current lesson" }), h("div", { class: "topic-list" }, cards)]
+      : []));
   }
 
   function pendingCard(launch) {
@@ -191,10 +189,7 @@
       "div",
       { class: "card launch" },
       h("div", { class: "launch-head" }, h("h3", { text: launch.title || "Coursepath launch" }), h("span", { class: "phase", text: "Waiting" })),
-      h("span", {
-        class: "meta",
-        text: `Requested in the Coursepath app for ${Urls.providerLabel(launch.provider)} · expires in ${Math.max(1, Math.round(launch.expiresIn / 60))} min`,
-      }),
+      h("span", { class: "meta", text: `${Urls.providerLabel(launch.provider)} · waiting to open` }),
       h(
         "div",
         { class: "actions" },
@@ -290,31 +285,28 @@
             ? { state: "pending", message: `appears after you press Send in ${label}` }
             : { state: "pending" };
 
+    const needsHelp = launch.phase === "needs-attention" || launch.phase === "failed" || launch.error || (launch.warnings || []).length;
+    const statusText = launch.phase === "ready"
+      ? `Prompt${launch.hasPdf ? " and PDF" : ""} added. Review the message in ${label}, then press Send.`
+      : launch.phase === "linked"
+        ? "Chat saved to Coursepath."
+        : PHASE_LABELS[launch.phase] || launch.phase;
     return h(
       "div",
-      { class: "card launch" },
+      { class: `card launch compact-launch${needsHelp ? " needs-help" : ""}` },
       h("div", { class: "launch-head" }, h("h3", { text: launch.title || "Coursepath launch" }), h("span", { class: `phase ${phaseClass}`, text: PHASE_LABELS[launch.phase] || launch.phase })),
-      h("span", {
-        class: "meta",
-        text: [label, launch.pdfPageLabel, launch.purpose].filter(Boolean).join(" · "),
-      }),
-      h("ul", { class: "steps" }, launch.hasPdf || launch.attach ? stepRow("PDF", launch.attach) : null, stepRow("Prompt", launch.insert),
-        stepRow("Chat link", chatLink)),
+      h("span", { class: "meta", text: [label, launch.pdfPageLabel, launch.purpose].filter(Boolean).join(" · ") }),
+      h("span", { class: needsHelp ? "small error-text-inline" : "small muted", text: statusText }),
       launch.savePrompt && !launch.url ? savePromptBlock(launch, label) : null,
-      ...(launch.warnings || []).map((warning) => h("div", { class: "warning", text: warning })),
-      launch.error ? h("div", { class: "error-text", text: launch.error }) : null,
-      launch.phase === "ready"
-        ? h("span", {
-            class: "small muted",
-            text:
-              `Coursepath never sends the message itself. Review it in ${label}, then press Send.` +
-              (launch.hasPdf
-                ? ` Attaching handed the PDF to ${label}, which may already have uploaded it to its servers, even if you never press Send.`
-                : ""),
-          })
-        : null,
       h("div", { class: "actions" }, primary),
-      fallbacks.length ? h("div", { class: "actions fallbacks" }, fallbacks) : null
+      fallbacks.length || needsHelp
+        ? h("details", { class: "launch-help", open: needsHelp || undefined },
+            h("summary", { text: needsHelp ? "Fix this launch" : "Manual controls" }),
+            h("ul", { class: "steps" }, launch.hasPdf || launch.attach ? stepRow("PDF", launch.attach) : null, stepRow("Prompt", launch.insert), stepRow("Chat link", chatLink)),
+            ...(launch.warnings || []).map((warning) => h("div", { class: "warning", text: warning })),
+            launch.error ? h("div", { class: "error-text", text: launch.error }) : null,
+            fallbacks.length ? h("div", { class: "actions fallbacks" }, fallbacks) : null)
+        : null
     );
   }
 
@@ -662,7 +654,6 @@
     busy(event.currentTarget, async () => {
       notify("");
       await loadState(true);
-      await loadTopics();
     })
   );
   document.getElementById("open-options").addEventListener("click", () => chrome.runtime.openOptionsPage());
@@ -707,7 +698,6 @@
       view.state.launches = launches;
       view.state.pending = (view.state.pending || []).filter((item) => item.id !== message.launch.id);
       renderLaunches();
-      if (message.launch.phase === "linked") loadTopics();
     } else if (message.type === "cp:launch-removed") {
       view.state.launches = view.state.launches.filter((item) => item.id !== message.launchId);
       renderLaunches();
@@ -717,12 +707,9 @@
   });
 
   // Poll while visible: connection, pending app launches, and the current tab.
-  let ticks = 0;
   setInterval(() => {
     if (document.visibilityState !== "visible") return;
-    ticks += 1;
     loadState(false);
-    if (ticks % 10 === 0 && !topicsHaveFocus() && !view.editing) loadTopics();
   }, 3000);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") loadState(true);

@@ -106,11 +106,17 @@
         </div>
         <section class="teaching-style-card">
           <div class="style-toolbar">
-            <label for="launchStylePreset">Teaching style</label>
+            <label for="launchStylePreset">How should it teach?</label>
             <select id="launchStylePreset" aria-label="Teaching style preset"></select>
           </div>
-          <div class="style-chips" id="launchStyleChips"></div>
-          <p class="style-note">These buttons edit the prompt below and the prompt a fresh browser chat receives.</p>
+          <div class="style-checklist" id="launchStyleChips"></div>
+          <label class="style-custom-label" for="launchStyleCustom">Anything else? <span class="optional">optional</span></label>
+          <input id="launchStyleCustom" class="style-custom" maxlength="500" placeholder="e.g. use examples from tomato farming" />
+          <details class="handoff-prompt-details" id="handoffPromptDetails">
+            <summary>Preview or edit the full prompt</summary>
+            <textarea class="prompt-preview" id="launchPromptPreview" rows="10" spellcheck="true"></textarea>
+          </details>
+          <textarea id="handoffPrompt" hidden readonly></textarea>
         </section>
 
         <section class="study-choice-group browser-chat-group" id="browserChatGroup" aria-labelledby="browserChatTitle" hidden>
@@ -121,41 +127,46 @@
           <p class="study-choice-note" id="browserChatNote"></p>
           <div class="fresh-chat-actions" id="freshChatActions"></div>
           <button class="button ghost small bridge-setup-button" type="button" id="openBridgeSetup" hidden>Set up the browser extension</button>
-          <label class="thread-purpose-label" for="threadPurpose">Purpose for this thread <span class="optional">optional</span></label>
-          <input class="thread-purpose-input" id="threadPurpose" maxlength="200" placeholder="First pass, exam review, worked problems…" />
-          <div class="saved-chat-list" id="savedChatList" aria-live="polite"></div>
-          <details class="attach-chat-link" id="attachChatDetails">
-            <summary>Attach a chat link from your phone or browser</summary>
-            <label class="attach-chat-label" for="attachChatUrl">ChatGPT or Claude conversation link</label>
-            <div class="attach-chat-row">
-              <input id="attachChatUrl" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://chatgpt.com/c/… or https://claude.ai/chat/…" />
-              <button class="button small" type="button" id="attachChatButton">Attach to this topic</button>
-            </div>
-            <p class="form-note" id="attachChatHelp"></p>
+          <details class="handoff-chat-history" id="handoffChatHistory">
+            <summary>Previous chats and more options</summary>
+            <label class="thread-purpose-label" for="threadPurpose">Purpose for this thread <span class="optional">optional</span></label>
+            <input class="thread-purpose-input" id="threadPurpose" maxlength="200" placeholder="First pass, exam review, worked problems…" />
+            <div class="saved-chat-list" id="savedChatList" aria-live="polite"></div>
+            <details class="attach-chat-link" id="attachChatDetails">
+              <summary>Attach a chat link from your phone or browser</summary>
+              <label class="attach-chat-label" for="attachChatUrl">ChatGPT or Claude conversation link</label>
+              <div class="attach-chat-row">
+                <input id="attachChatUrl" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://chatgpt.com/c/… or https://claude.ai/chat/…" />
+                <button class="button small" type="button" id="attachChatButton">Attach to this topic</button>
+              </div>
+              <p class="form-note" id="attachChatHelp"></p>
+            </details>
+            <p class="form-note context-guidance" id="contextGuidance"></p>
           </details>
-          <p class="form-note context-guidance" id="contextGuidance"></p>
           <p class="form-status" id="browserChatStatus" role="status"></p>
         </section>
 
-        <section class="study-choice-group contained-chat-group" aria-labelledby="containedChatTitle">
-          <div class="study-choice-heading"><h3 id="containedChatTitle">Contained chat inside Coursepath</h3></div>
-          <p class="study-choice-note">Runs through your local Codex or Claude Code login. These chats stay in Coursepath and do not appear in your ChatGPT or Claude history.</p>
-          <label class="prompt-preview-label" for="launchPromptPreview">Prompt that will be sent</label>
-          <textarea class="prompt-preview" id="launchPromptPreview" rows="13" spellcheck="true"></textarea>
-          <textarea id="handoffPrompt" hidden readonly></textarea>
-          <div class="provider-actions">
-            <button class="button provider-button" id="startChatGPT"><span class="provider-mark">◎</span>Start locally with Codex</button>
-            <button class="button provider-button" id="startClaude"><span class="provider-mark">A</span>Start locally with Claude Code</button>
+        <details class="handoff-other-options" id="handoffOtherOptions">
+          <summary>Other options</summary>
+          <details class="study-choice-group contained-chat-group" id="containedChatDetails">
+            <summary id="containedChatTitle">Contained chat inside Coursepath</summary>
+            <p class="study-choice-note">Runs through your local Codex or Claude Code login. These chats stay in Coursepath and do not appear in your ChatGPT or Claude history.</p>
+            <div class="provider-actions">
+              <button class="button provider-button" id="startChatGPT"><span class="provider-mark">◎</span>Start locally with Codex</button>
+              <button class="button provider-button" id="startClaude"><span class="provider-mark">A</span>Start locally with Claude Code</button>
+            </div>
+          </details>
+          <div class="handoff-attachment" id="handoffAttachment" hidden>
+            <span class="handoff-pdf-mark">PDF</span>
+            <div><strong id="handoffPdfName"></strong><span id="handoffPdfPages"></span></div>
+            <button class="button ghost small" id="revealHandoffPdf" type="button">Show in Finder</button>
           </div>
-        </section>
-        <div class="handoff-attachment" id="handoffAttachment" hidden>
-          <span class="handoff-pdf-mark">PDF</span>
-          <div><strong id="handoffPdfName"></strong><span id="handoffPdfPages"></span></div>
-          <button class="button ghost small" id="revealHandoffPdf" type="button">Show in Finder</button>
-        </div>
-        <p class="form-note handoff-copy-note" id="handoffCopyNote">For a website or mobile chat: copy the prompt, show the lesson PDF in Finder, then drag the PDF into ChatGPT or Claude and paste the prompt.</p>
-
-        <section class="study-choice-group topic-progress-group" id="handoffProgress" aria-labelledby="handoffProgressTitle" hidden></section>
+          <details class="manual-handoff-details" id="manualHandoffDetails">
+            <summary>Manual handoff</summary>
+            <p class="form-note handoff-copy-note" id="handoffCopyNote">Copy the prompt, show the lesson PDF in Finder, then drag the PDF into ChatGPT or Claude.</p>
+          </details>
+          <details class="study-choice-group topic-progress-group" id="handoffProgress" hidden></details>
+        </details>
 
         <div class="dialog-actions"><button class="button ghost" id="closeHandoffSecondary">Done</button><button class="button ghost" id="copyHandoff">Copy prompt</button></div>
       </div>
