@@ -103,7 +103,7 @@ class MobileHandoffTests(unittest.TestCase):
         self.assertNotIn("Lecture source page", portable)
         self.assertIn("Teaching depth:", portable)
         self.assertIn("Resume in depth", portable)
-        self.assertIn("Current Coursepath status: studying", portable)
+        self.assertIn("Current Coursepath status: In progress", portable)
         self.assertNotIn("/Users/", portable)
         self.assertNotIn("AGENTS.md", portable)
         self.assertEqual(result["excerpt_pdf_path"], str(excerpt.resolve()))
@@ -126,7 +126,7 @@ class MobileHandoffTests(unittest.TestCase):
                 "cs-test", target_pages=5, section_ids=[self.section_id]
             )["portable_prompt"]
         self.assertIn("# Recorded Coursepath progress elsewhere in this course", portable)
-        self.assertIn("Covered (seen; mastery not yet recorded): Lecture 0 Foundations", portable)
+        self.assertIn("Skimmed (encountered; understanding not yet confirmed): Lecture 0 Foundations", portable)
         self.assertIn("build on it after a quick recall check", portable)
         self.assertIn("This does not mean I am new to the course", portable)
 
@@ -192,9 +192,9 @@ class MobileHandoffTests(unittest.TestCase):
     def test_checkpoint_previews_status_without_applying(self):
         payload = {
             "course_id": "cs-test",
-            "covered_section_ids": [self.section_id],
-            "mastered_section_ids": [],
-            "mastery_evidence": {},
+            "skimmed_section_ids": [self.section_id],
+            "done_section_ids": [],
+            "understanding_evidence": {},
             "summary": "Reviewed the lecture carefully.",
         }
         checkpoint = tracker.parse_mobile_checkpoint(self.thread_id, json.dumps(payload))
@@ -204,6 +204,27 @@ class MobileHandoffTests(unittest.TestCase):
             tracker.read_state()["courses"][0]["sections"][0]["status"],
             "studying",
         )
+
+    def test_mobile_prompt_and_checkpoint_use_learner_facing_status_names(self):
+        handoff = tracker.build_web_handoff(self.thread_id, "chatgpt")
+        prompt = handoff["prompt"]
+        self.assertIn('"skimmed_section_ids":[]', prompt)
+        self.assertIn('"done_section_ids":[]', prompt)
+        self.assertIn('"understanding_evidence":{}', prompt)
+        self.assertNotIn('"covered_section_ids"', prompt)
+        self.assertNotIn('"mastered_section_ids"', prompt)
+        self.assertNotIn('"mastery_evidence"', prompt)
+
+    def test_legacy_checkpoint_field_names_remain_importable(self):
+        payload = {
+            "course_id": "cs-test",
+            "covered_section_ids": [self.section_id],
+            "mastered_section_ids": [],
+            "mastery_evidence": {},
+            "summary": "Reviewed the lecture carefully.",
+        }
+        checkpoint = tracker.parse_mobile_checkpoint(self.thread_id, json.dumps(payload))
+        self.assertEqual(checkpoint["sections"][0]["next_status"], "covered")
 
     def test_checkpoint_never_downgrades_mastery(self):
         state = tracker.read_state()

@@ -74,7 +74,7 @@ class StaticUiContractTests(unittest.TestCase):
         self.assertIn("Create diagrams (e.g. Mermaid, SVG)", self.app)
         self.assertIn("Python examples", self.app)
         self.assertIn('id="launchStyleDepth"', self.html)
-        for label in ("Main ideas", "Prerequisite depth", "Full course depth", "Intensive mastery"):
+        for label in ("Main ideas", "Prerequisite depth", "Full course depth", "Intensive depth"):
             self.assertIn(label, self.app)
         self.assertIn('id="copyHandoff"', self.html)
         self.assertIn('id="revealHandoffPdf"', self.html)
@@ -121,6 +121,12 @@ class StaticUiContractTests(unittest.TestCase):
         bridge_code = self.app[self.app.index("// Browser extension (Coursepath Bridge)"):self.app.index("function topicSections")]
         self.assertNotIn('status: "mastered"', bridge_code)
         self.assertNotIn('"covered"', bridge_code)
+
+    def test_statuses_use_learner_facing_vocabulary(self):
+        for label in ("Not started", "In progress", "Skimmed", "Done"):
+            self.assertIn(label, self.app)
+        self.assertIn(">Mark skimmed</button>", self.app)
+        self.assertIn(">Mark done</button>", self.app)
 
     def test_preferred_provider_is_stored_locally(self):
         self.assertIn("PREFERRED_PROVIDER_KEY", self.app)
@@ -311,7 +317,7 @@ class BridgeUiHelperTests(BridgeTestBase):
         copy = run_bridge_ui("return ui.COPY;")
         self.assertIn("Start a fresh thread for a new substantial section", copy["contextGuidance"])
         self.assertIn("never reads your provider messages", copy["contextGuidance"])
-        self.assertIn("never infers mastery", copy["masteryRule"])
+        self.assertIn("never infers Done", copy["masteryRule"])
         self.assertIn("Preparing or starting a chat changes no progress", copy["masteryRule"])
         self.assertIn("successfully links that real provider conversation", copy["masteryRule"])
         self.assertIn("attaching a chat link by hand", copy["masteryRule"])

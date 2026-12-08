@@ -20,12 +20,13 @@ When the user pastes a prepared study handoff:
 4. Diagnose misconceptions rather than merely revealing answers.
 5. At the end, give a compact recap and update Coursepath with `tracker.py`.
 
-Use these status meanings consistently:
+Use these learner-facing status names consistently. The values in parentheses
+are legacy storage keys and should not appear in teaching prompts:
 
-- `unstarted`: not taught.
-- `studying`: session began but did not finish.
-- `covered`: the material was taught or read, but durable understanding has not been demonstrated.
-- `mastered`: the learner answered substantive retrieval/application questions correctly. Do not infer mastery from exposure alone.
+- **Not started** (`unstarted`): not taught.
+- **In progress** (`studying`): session began but did not finish.
+- **Skimmed** (`covered`): the material was taught or read, but understanding has not been demonstrated.
+- **Done** (`mastered`): the learner answered substantive retrieval/application questions correctly. Do not infer Done from exposure alone.
 
 Record the session with:
 
@@ -33,7 +34,7 @@ Record the session with:
 python3 tracker.py record-session --course COURSE_ID --sections SECTION_IDS --mastered MASTERED_IDS --summary "SHORT SUMMARY"
 ```
 
-`SECTION_IDS` and `MASTERED_IDS` are comma-separated. Omit `--mastered` when nothing was demonstrated at mastery level.
+`SECTION_IDS` and `MASTERED_IDS` are comma-separated legacy CLI arguments. Omit `--mastered` when nothing reached Done.
 
 ## Course structure
 
@@ -60,7 +61,7 @@ When the user pastes a paper-analysis handoff:
 3. Compute a minimal useful path. Do not recommend every remotely related section.
 4. Distinguish `required`, `helpful`, and `optional` material, and include a confidence value from 0 to 1.
 5. Order the recommendations as a dependency graph. Give each recommendation a `study_order` stage and a `depends_on` list of section IDs. Independent prerequisites may share a stage; a section must appear after every section it depends on.
-6. Do not mark recommended course material as covered.
+6. Do not mark recommended course material as Skimmed or Done.
 7. Write a plan matching `templates/paper-plan.schema.json`, then apply it:
 
 ```bash

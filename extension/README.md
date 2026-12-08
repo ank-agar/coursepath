@@ -11,7 +11,7 @@ It can:
 - **save the current chat** (for example one you started on your phone) to any topic;
 - pick up launches you start from the Coursepath app.
 
-Linking chats never changes coverage or mastery. Coursepath only records progress through its own reviewed workflow.
+Linking chats never marks material Skimmed or Done. Coursepath only records progress through its own reviewed workflow.
 
 ## Install (unpacked)
 

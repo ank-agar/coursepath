@@ -41,7 +41,7 @@ Record: date, browser and version, provider account type, and pass/fail per step
 - [ ] Press **Insert text only** with the prompt already there: card says it was already there.
 - [ ] Now press Send yourself. Within a few seconds the card shows **Linked** with `https://chatgpt.com/c/<id>`.
 - [ ] Topic shows the new thread as "Thread N · ChatGPT", source "started from Coursepath".
-- [ ] Coursepath section status changed only from unstarted to in progress, never to covered/mastered.
+- [ ] Coursepath section status changed only from Not started to In progress, never to Skimmed/Done.
 
 ## 4. Claude fresh thread
 

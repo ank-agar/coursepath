@@ -118,8 +118,8 @@
   const STATUS_LABELS = Object.freeze({
     unstarted: "Not started",
     studying: "In progress",
-    covered: "Covered",
-    mastered: "Mastered",
+    covered: "Skimmed",
+    mastered: "Done",
   });
 
   function statusLabel(status) {

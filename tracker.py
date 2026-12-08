@@ -57,12 +57,18 @@ PROCESS_LOCK = threading.RLock()
 ACTIVE_PROCESSES: dict[str, subprocess.Popen[str]] = {}
 CANCELLED_TURNS: set[str] = set()
 VALID_STATUSES = {"unstarted", "studying", "covered", "mastered"}
+STATUS_LABELS = {
+    "unstarted": "Not started",
+    "studying": "In progress",
+    "covered": "Skimmed",
+    "mastered": "Done",
+}
 # Must equal CFBundleVersion in macos/Info.plist; bump both together when packaging.
-RUNTIME_VERSION = 37
+RUNTIME_VERSION = 38
 
 TEACHING_FEATURES = {
     "lesson_roadmap": "At the beginning of each lesson, make a roadmap/list of topics you will teach and in which order.",
-    "foundations": "Teach from the conceptual basics upward so nothing feels like a leap. Briefly review relevant material Coursepath shows the learner has already covered or mastered, then use it as the base for what comes next.",
+    "foundations": "Teach from the conceptual basics upward so nothing feels like a leap. Briefly review relevant material Coursepath shows the learner has already skimmed or completed, then use it as the base for what comes next.",
     "interactive_mcq": "Use interactive multiple-choice checks that Coursepath can render as clickable choices.",
     "frequent_checks": "Insert comprehension checks frequently, using multiple-choice unless the learner explicitly requests open-ended questions.",
     "diagrams": "Create diagrams (e.g. Mermaid, SVG) to explain things that would benefit from a diagram or visual.",
@@ -75,8 +81,12 @@ TEACHING_DEPTHS = {
     "main-ideas": "Focus on the main ideas, intuition, and essential vocabulary. Move on once I can explain the big picture; avoid exhaustive derivations, edge cases, and problem-set depth unless they are necessary for understanding.",
     "prerequisite": "Teach to prerequisite depth: build a durable foundation that is sufficient for later courses. Cover the core concepts, notation, and standard applications, but do not add exhaustive course or problem-set depth. This controls depth, not topic selection; do not narrow the assigned material to only what appears in a particular later course.",
     "full-course": "Teach to full course depth. Cover every concept in the assigned material at the level expected of a strong student who completed the course, including important derivations, assumptions, connections, and representative problem solving. Do not skip concepts for the sake of speed.",
-    "intensive-mastery": "Teach for intensive mastery. Go to the full rigor and depth supported by the course, including derivations or proofs, subtle assumptions, edge cases, difficult applications, and challenging problems. Revisit weak points and require repeated retrieval and application before treating the material as mastered.",
+    "intensive-mastery": "Teach at intensive depth. Go to the full rigor and depth supported by the course, including derivations or proofs, subtle assumptions, edge cases, difficult applications, and challenging problems. Revisit weak points and require repeated retrieval and application before treating the material as done.",
 }
+
+
+def status_label(status: Any) -> str:
+    return STATUS_LABELS.get(str(status or "unstarted"), str(status or "Not started"))
 
 
 def default_teaching_style() -> dict[str, Any]:
@@ -1017,10 +1027,10 @@ def build_web_handoff(thread_id: str, target: str) -> dict[str, Any]:
         checkpoint_guidance = f"""- When I ask to sync progress, return exactly one checkpoint block in this form:
 
   [[COURSEPATH_CHECKPOINT]]
-  {{"course_id":"{chat_thread.get('course_id')}","covered_section_ids":[],"mastered_section_ids":[],"mastery_evidence":{{}},"summary":""}}
+  {{"course_id":"{chat_thread.get('course_id')}","skimmed_section_ids":[],"done_section_ids":[],"understanding_evidence":{{}},"summary":""}}
   [[/COURSEPATH_CHECKPOINT]]
 
-- Use only assigned section IDs listed above. Put a section in `mastered_section_ids` only if I answered substantive retrieval or application questions correctly, and describe that demonstration in `mastery_evidence` under the section ID. Exposure alone is not mastery.
+- Use only assigned section IDs listed above. Put a section in `skimmed_section_ids` after I have gone through it. Put it in `done_section_ids` only if I answered substantive retrieval or application questions correctly, and describe that demonstration in `understanding_evidence` under the section ID. Exposure alone means Skimmed, not Done.
 - Coursepath will show me a review screen before applying this checkpoint."""
     else:
         checkpoint_guidance = "- This standalone lesson does not change tracked course progress, so do not return a Coursepath checkpoint."
@@ -1140,12 +1150,20 @@ def parse_mobile_checkpoint(thread_id: str, raw_text: str) -> dict[str, Any]:
     assigned = set(assigned_list)
     if not assigned:
         raise ValueError("This chat has no assigned course sections to update")
-    covered = checkpoint_section_ids(payload, "covered_section_ids")
-    mastered = checkpoint_section_ids(payload, "mastered_section_ids")
+    # Former field names remain accepted so existing mobile chats can still be
+    # imported after the learner-facing vocabulary changes.
+    covered = checkpoint_section_ids(
+        payload,
+        "skimmed_section_ids" if "skimmed_section_ids" in payload else "covered_section_ids",
+    )
+    mastered = checkpoint_section_ids(
+        payload,
+        "done_section_ids" if "done_section_ids" in payload else "mastered_section_ids",
+    )
     unknown = (set(covered) | set(mastered)) - assigned
     if unknown:
         raise ValueError(f"The checkpoint includes unassigned sections: {', '.join(sorted(unknown))}")
-    evidence_raw = payload.get("mastery_evidence")
+    evidence_raw = payload.get("understanding_evidence", payload.get("mastery_evidence"))
     evidence = evidence_raw if isinstance(evidence_raw, dict) else {}
     missing_evidence = [
         section_id for section_id in mastered
@@ -1153,7 +1171,7 @@ def parse_mobile_checkpoint(thread_id: str, raw_text: str) -> dict[str, Any]:
     ]
     if missing_evidence:
         raise ValueError(
-            "Mastery needs evidence of correct retrieval or application for: "
+            "Done needs evidence of correct retrieval or application for: "
             + ", ".join(missing_evidence)
         )
     summary = str(payload.get("summary") or "").strip()
@@ -1593,7 +1611,7 @@ def section_teaching_depth(section: dict[str, Any]) -> str:
     if status == "covered":
         return (
             "Review briefly, then deepen to application-level understanding. Focus on gaps and "
-            "require successful retrieval or application before treating it as mastered."
+            "require successful retrieval or application before treating it as done."
         )
     if status == "studying":
         return (
@@ -1676,7 +1694,7 @@ def build_portable_study_packet(
     }.get(priority)
     assignments = "\n".join(
         f"- `{section['id']}` — {section['title']} (PDF pages {section['start_page']}–{section['end_page']})\n"
-        f"  - Current Coursepath status: {section.get('status', 'unstarted')}\n"
+        f"  - Current Coursepath status: {status_label(section.get('status'))}\n"
         f"  - Teaching depth: {paper_depth or section_teaching_depth(section)}"
         # With a paper priority, the section's own progress still shapes the lesson.
         + (f"\n  - Progress-aware handling: {section_teaching_depth(section)}" if paper_depth else "")
@@ -1763,7 +1781,7 @@ def prepare_study_handoff(
     recent_lines = "\n".join(f"- {session.get('summary', 'Prior session')}" for session in recent_sessions)
     if not recent_lines:
         recent_lines = "- No prior sessions recorded."
-    content = f"""# Prepared study session: {course['code']}\n\nCourse: {course['name']}\nCourse ID: `{course_id}`\nPDF: `{resolve_material_path(course['source_path'])}`\nPage text: `{(MATERIALS_DIR / 'courses' / course_id / 'pages').resolve()}`\n\n## Assigned material\n\n{section_lines}\n\n## Recent session summaries\n\n{recent_lines}\n\n## Session contract\n\n- {'Start with a short retrieval review based on the recent summaries.' if include_review else 'Skip the retrieval review unless a prerequisite gap appears.'}\n- Teach interactively and pause for the learner's answers.\n- Load only the assigned page files plus narrowly needed prerequisites.\n- Do not mark exposure as mastery.\n- At the end, record covered and genuinely mastered sections with `tracker.py record-session`.\n"""
+    content = f"""# Prepared study session: {course['code']}\n\nCourse: {course['name']}\nCourse ID: `{course_id}`\nPDF: `{resolve_material_path(course['source_path'])}`\nPage text: `{(MATERIALS_DIR / 'courses' / course_id / 'pages').resolve()}`\n\n## Assigned material\n\n{section_lines}\n\n## Recent session summaries\n\n{recent_lines}\n\n## Session contract\n\n- {'Start with a short retrieval review based on the recent summaries.' if include_review else 'Skip the retrieval review unless a prerequisite gap appears.'}\n- Teach interactively and pause for the learner's answers.\n- Load only the assigned page files plus narrowly needed prerequisites.\n- Treat exposure as Skimmed, not Done.\n- At the end, record which sections were skimmed and which were done.\n"""
     handoff_path.write_text(content, encoding="utf-8")
     excerpt_error = ""
     try:
@@ -1833,7 +1851,7 @@ Paper ID: `{paper_id}`
 
 - Teach this topic directly from general knowledge. Do not open, cite, or use imported course PDFs or extracted course page files.
 - Use the paper context above only to focus the lesson; this is not a lesson about material from a course reader.
-- Start from the conceptual basics, while briefly reviewing and then building on relevant material Coursepath records the learner as having covered or mastered.
+- Start from the conceptual basics, while briefly reviewing and then building on relevant material Coursepath records the learner as having skimmed or completed.
 - Teach interactively, explain one coherent idea at a time, and pause for the learner's answers.
 - Diagnose misconceptions instead of merely revealing answers.
 - This standalone topic is not tied to a tracked course section. Do not call `tracker.py record-session` and do not change any course progress.
@@ -1892,7 +1910,7 @@ def import_paper(body: bytes, filename: str, title: str) -> dict[str, Any]:
             f"- `{course['id']}` — {course['code']}: {course['name']} ({course['page_count']} PDF pages)"
             for course in state["courses"]
         ) or "- No courses are currently imported. Import courses before running this analysis."
-        content = f"""# Paper prerequisite map: {paper['title']}\n\nPaper ID: `{paper_id}`\nPaper PDF: `{destination.resolve()}`\nPaper page text: `{(paper_dir / 'pages').resolve()}`\n\n## Imported courses\n\n{course_lines}\n\n## Task\n\nIdentify the minimal set of exact sections/pages from the imported courses needed to understand this paper. Distinguish required, helpful, and optional material. Exclude material already marked mastered unless it needs review. Order the recommendations as a dependency graph: give each one a `study_order` stage and a `depends_on` list of prerequisite section IDs. Independent prerequisites may share a stage. Follow the research-paper workflow in `AGENTS.md`, write a plan matching `templates/paper-plan.schema.json`, and apply it with:\n\n```bash\npython3 tracker.py apply-paper-plan --paper {paper_id} --json PLAN_JSON\n```\n"""
+        content = f"""# Paper prerequisite map: {paper['title']}\n\nPaper ID: `{paper_id}`\nPaper PDF: `{destination.resolve()}`\nPaper page text: `{(paper_dir / 'pages').resolve()}`\n\n## Imported courses\n\n{course_lines}\n\n## Task\n\nIdentify the minimal set of exact sections/pages from the imported courses needed to understand this paper. Distinguish required, helpful, and optional material. Exclude material already marked Done unless it needs review. Order the recommendations as a dependency graph: give each one a `study_order` stage and a `depends_on` list of prerequisite section IDs. Independent prerequisites may share a stage. Follow the research-paper workflow in `AGENTS.md`, write a plan matching `templates/paper-plan.schema.json`, and apply it with:\n\n```bash\npython3 tracker.py apply-paper-plan --paper {paper_id} --json PLAN_JSON\n```\n"""
         handoff_path.write_text(content, encoding="utf-8")
         state["papers"].append(paper)
     return {"paper": paper, "prompt": prompt, "handoff_path": str(handoff_path.resolve())}
@@ -2586,14 +2604,14 @@ def verified_progress_lines(
     lines = []
     for section in rows[:limit]:
         # A status can be set by hand, so "demonstrated" is reserved for
-        # sections with recorded mastery evidence.
+        # sections with recorded understanding evidence.
         has_evidence = section["status"] == "mastered" and bool(evidence.get(section["id"], "").strip())
         if has_evidence:
-            label = "Mastered (demonstrated in Coursepath)"
+            label = "Done (understanding demonstrated in Coursepath)"
         elif section["status"] == "mastered":
-            label = "Mastered (recorded in Coursepath)"
+            label = "Done (recorded in Coursepath)"
         else:
-            label = "Covered (seen; mastery not yet recorded)"
+            label = "Skimmed (encountered; understanding not yet confirmed)"
         line = (
             f"- {label}: {short_text(section['title'], 120)} "
             f"(PDF pages {section['start_page']}–{section['end_page']})"
@@ -2613,8 +2631,8 @@ def recorded_course_progress_block(
     return (
         "# Recorded Coursepath progress elsewhere in this course\n\n"
         "These statuses come from Coursepath's records; a section is described as demonstrated only when "
-        "Coursepath holds mastery evidence for it. Treat mastered material as established background "
-        "after a brief check; treat covered material as prior exposure and build on it after a quick recall check.\n\n"
+        "Coursepath holds understanding evidence for it. Treat Done material as established background "
+        "after a brief check; treat Skimmed material as prior exposure and build on it after a quick recall check.\n\n"
         + "\n".join(progress)
     )
 
@@ -2624,7 +2642,7 @@ def bridge_limitations_block() -> str:
 
 - This is a fresh chat. There is no earlier transcript to continue; rely only on the Coursepath records in this message.
 - You cannot access local Coursepath files or update Coursepath directly.
-- Coursepath changes my progress only after I review it in the Coursepath app, so do not tell me a section is now recorded as covered or mastered."""
+- Coursepath changes my progress only after I review it in the Coursepath app, so do not tell me a section is now recorded as Skimmed or Done."""
 
 
 def bridge_sections_prompt(
@@ -3728,7 +3746,7 @@ def main() -> None:
         if not state["courses"]:
             print("No courses imported.")
         for course in state["courses"]:
-            print(f"{course['id']}: {course['code']} — {course['name']} ({course['metrics']['coverage']}% covered)")
+            print(f"{course['id']}: {course['code']} — {course['name']} ({course['metrics']['coverage']}% skimmed or done)")
     elif arguments.command == "set-section":
         section = update_section(arguments.course, arguments.section, {"status": arguments.status})
         print(json.dumps(section, indent=2))

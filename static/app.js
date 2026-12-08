@@ -193,7 +193,7 @@ const STYLE_FEATURES = [
 
 const STYLE_PROMPTS = {
   lesson_roadmap: "At the beginning of each lesson, make a roadmap/list of topics you will teach and in which order.",
-  foundations: "Teach from the conceptual basics upward so nothing feels like a leap. Briefly review relevant material Coursepath shows I’ve already covered or mastered, then use it as the base for what comes next.",
+  foundations: "Teach from the conceptual basics upward so nothing feels like a leap. Briefly review relevant material Coursepath shows I’ve already skimmed or completed, then use it as the base for what comes next.",
   interactive_mcq: "Use clickable multiple-choice checks that reveal whether my answer is correct and explain why.",
   diagrams: "Create diagrams (e.g. Mermaid, SVG) to explain things that would benefit from a diagram or visual.",
   python_examples: "When relevant, include Python examples along the way. Show both the code and its output, and ask me to predict or analyze what code will do before revealing the result when that would help me learn.",
@@ -218,9 +218,9 @@ const LEARNING_DEPTHS = {
     prompt: "Teach to full course depth. Cover every concept in the assigned material at the level expected of a strong student who completed the course, including important derivations, assumptions, connections, and representative problem solving. Do not skip concepts for the sake of speed.",
   },
   "intensive-mastery": {
-    label: "Intensive mastery",
-    description: "Use maximal rigor, hard applications, and repeated mastery checks.",
-    prompt: "Teach for intensive mastery. Go to the full rigor and depth supported by the course, including derivations or proofs, subtle assumptions, edge cases, difficult applications, and challenging problems. Revisit weak points and require repeated retrieval and application before treating the material as mastered.",
+    label: "Intensive depth",
+    description: "Use maximal rigor, hard applications, and repeated understanding checks.",
+    prompt: "Teach at intensive depth. Go to the full rigor and depth supported by the course, including derivations or proofs, subtle assumptions, edge cases, difficult applications, and challenging problems. Revisit weak points and require repeated retrieval and application before treating the material as done.",
   },
 };
 
@@ -427,15 +427,15 @@ function segmentedBar(course, label = true) {
     const weight = Math.max(1, section.end_page - section.start_page + 1);
     return `<span class="segment ${section.status}" style="--weight:${weight}" title="${escapeHtml(section.title)} — ${escapeHtml(statusLabel(section.status))}"></span>`;
   }).join("");
-  return `<div class="segmented-bar" aria-label="Course progress">${segments}</div>${label ? `<div class="course-meta"><span>${course.metrics.coverage}% done</span><span>${course.metrics.mastery}% mastered</span></div>` : ""}`;
+  return `<div class="segmented-bar" aria-label="Course progress">${segments}</div>${label ? `<div class="course-meta"><span>${course.metrics.coverage}% skimmed or done</span><span>${course.metrics.mastery}% done</span></div>` : ""}`;
 }
 
 function statusLabel(status) {
-  return ({ unstarted: "Not started", studying: "In progress", covered: "Done", mastered: "Mastered" })[status] || status;
+  return ({ unstarted: "Not started", studying: "In progress", covered: "Skimmed", mastered: "Done" })[status] || status;
 }
 
 function statusLegend() {
-  return `<div class="status-legend" aria-label="Learning status legend"><span><i class="studying"></i>In progress</span><span><i class="covered"></i>Done</span><span><i class="mastered"></i>Mastered</span></div>`;
+  return `<div class="status-legend" aria-label="Learning status legend"><span><i class="studying"></i>In progress</span><span><i class="covered"></i>Skimmed</span><span><i class="mastered"></i>Done</span></div>`;
 }
 
 function renderSidebar() {
@@ -522,7 +522,7 @@ function courseSectionList(course) {
 function renderCourse(course) {
   main.innerHTML = `
     <div class="page-heading"><div><h1>${escapeHtml(course.name)}</h1><p class="subtitle">${escapeHtml(course.code)} · ${course.page_count} PDF pages · ${course.sections.length} sections</p></div></div>
-    <section class="course-hero"><div class="course-hero-grid"><div>${segmentedBar(course, false)}</div><div class="hero-stats"><div class="hero-stat"><strong>${course.metrics.coverage}%</strong><span>done</span></div><div class="hero-stat"><strong>${course.metrics.mastery}%</strong><span>mastered</span></div></div></div></section>
+    <section class="course-hero"><div class="course-hero-grid"><div>${segmentedBar(course, false)}</div><div class="hero-stats"><div class="hero-stat"><strong>${course.metrics.coverage}%</strong><span>skimmed or done</span></div><div class="hero-stat"><strong>${course.metrics.mastery}%</strong><span>done</span></div></div></div></section>
     <div class="action-strip">
       <button class="button primary" id="prepareStudy">Prepare study chat</button>
       <label class="pages-control">about <input id="studyPages" type="number" min="1" max="100" value="10" /> pages</label>
@@ -1889,11 +1889,11 @@ function renderTopicProgress() {
   box.innerHTML = `
     <summary>Progress</summary>
     <ul class="topic-progress-list">${sections.map((section) => `<li><span class="status-block ${section.status}" aria-hidden="true"></span><span>${escapeHtml(section.title)}</span><b class="path-status ${section.status}">${escapeHtml(statusLabel(section.status))}</b></li>`).join("")}</ul>
-    <p class="study-choice-note">${escapeHtml(BridgeUI.COPY.masteryRule)} Covered appears as Done in your course map.</p>
-    <label class="mastery-confirm"><input type="checkbox" id="masteryConfirm" ${confirmed ? "checked" : ""} ${needsMastered.length ? "" : "disabled"} /> I answered substantive retrieval or application questions on this material correctly.</label>
+    <p class="study-choice-note">${escapeHtml(BridgeUI.COPY.masteryRule)}</p>
+    <label class="mastery-confirm"><input type="checkbox" id="masteryConfirm" ${confirmed ? "checked" : ""} ${needsMastered.length ? "" : "disabled"} /> I demonstrated understanding by answering substantive retrieval or application questions correctly.</label>
     <div class="progress-actions">
-      <button class="button small" type="button" id="markTopicCovered" ${needsCovered.length ? "" : "disabled"}>Mark covered</button>
-      <button class="button small" type="button" id="markTopicMastered" ${confirmed ? "" : "disabled"}>Mark mastered</button>
+      <button class="button small" type="button" id="markTopicCovered" ${needsCovered.length ? "" : "disabled"}>Mark skimmed</button>
+      <button class="button small" type="button" id="markTopicMastered" ${confirmed ? "" : "disabled"}>Mark done</button>
     </div>
   `;
   el("masteryConfirm").addEventListener("change", (event) => {
@@ -1924,7 +1924,7 @@ async function setTopicStatus(status) {
       });
     }
     await refreshAfterBridgeChange();
-    toast(status === "mastered" ? "Marked mastered" : "Marked covered");
+    toast(status === "mastered" ? "Marked done" : "Marked skimmed");
   } catch (error) { toast(error.message); }
 }
 

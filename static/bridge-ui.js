@@ -51,9 +51,9 @@
     masteryRule:
       "Preparing or starting a chat changes no progress. A still-unstarted section moves to in progress only after you " +
       "send the prepared prompt and the extension successfully links that real provider conversation; attaching a chat " +
-      "link by hand, including one from your phone, changes nothing. Mark a section covered once you have been taught or read it. " +
-      "Mark it mastered only after you answer substantive retrieval or application questions correctly; " +
-      "Coursepath never infers mastery from a chat.",
+      "link by hand, including one from your phone, changes nothing. Mark a section Skimmed once you have gone through it. " +
+      "Mark it Done only after you demonstrate understanding with substantive retrieval or application questions; " +
+      "Coursepath never infers Done from a chat.",
     conceptProgress:
       "This topic is not a tracked course section, so there is no course progress to record. Starting or linking chats never changes progress.",
     installApp:

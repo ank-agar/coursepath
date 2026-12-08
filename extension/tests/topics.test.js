@@ -104,7 +104,7 @@ test("relative dates", () => {
 });
 
 test("labels and suggested titles", () => {
-  assert.equal(Topics.statusLabel("mastered"), "Mastered");
+  assert.equal(Topics.statusLabel("mastered"), "Done");
   assert.equal(Topics.kindLabel(topics[2]), "Concept");
   assert.equal(Topics.suggestedTitle("ChatGPT", "chatgpt"), "");
   assert.equal(Topics.suggestedTitle("Induction proofs - Claude", "claude"), "Induction proofs");

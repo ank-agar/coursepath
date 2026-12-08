@@ -485,11 +485,11 @@ class LaunchTests(BridgeTestBase):
         data = tracker.bridge_launch_data(launch_id, claim)
         prompt = data["prompt"]
         self.assertIn("PDF pages 11–15", prompt)
-        self.assertIn("Current Coursepath status: unstarted", prompt)
-        # "Demonstrated" only where Coursepath holds mastery evidence; otherwise "recorded".
-        self.assertIn("Mastered (demonstrated in Coursepath): Lecture 1 Invariants", prompt)
+        self.assertIn("Current Coursepath status: Not started", prompt)
+        # "Demonstrated" only where Coursepath holds understanding evidence; otherwise "recorded".
+        self.assertIn("Done (understanding demonstrated in Coursepath): Lecture 1 Invariants", prompt)
         self.assertIn("Traced a loop invariant", prompt)
-        self.assertIn("Covered (seen; mastery not yet recorded): Lecture 2 Recursion", prompt)
+        self.assertIn("Skimmed (encountered; understanding not yet confirmed): Lecture 2 Recursion", prompt)
         recursion_line = next(line for line in prompt.splitlines() if "Lecture 2 Recursion" in line)
         self.assertNotIn("demonstrated", recursion_line)
         self.assertIn("Reviewed invariants", prompt)
@@ -518,10 +518,10 @@ class LaunchTests(BridgeTestBase):
             title: next(line for line in prompt.splitlines() if title in line and line.startswith("- "))
             for title in ("Lecture 1 Invariants", "Lecture 2 Recursion", "Lecture 4 Graphs")
         }
-        self.assertTrue(lines["Lecture 1 Invariants"].startswith("- Mastered (demonstrated in Coursepath)"))
+        self.assertTrue(lines["Lecture 1 Invariants"].startswith("- Done (understanding demonstrated in Coursepath)"))
         for title in ("Lecture 2 Recursion", "Lecture 4 Graphs"):
             with self.subTest(title=title):
-                self.assertTrue(lines[title].startswith("- Mastered (recorded in Coursepath)"))
+                self.assertTrue(lines[title].startswith("- Done (recorded in Coursepath)"))
                 self.assertNotIn("demonstrated", lines[title])
                 self.assertNotIn("evidence:", lines[title])
 

@@ -5,7 +5,7 @@ Coursepath is a local macOS learning tracker that turns course PDFs into resumab
 It keeps the durable state that individual study chats should not have to carry:
 
 - imported course readers indexed by PDF page;
-- non-linear progress with distinct in-progress, done, and mastered states;
+- non-linear progress with distinct Not started, In progress, Skimmed, and Done states;
 - resumable Codex- and Claude Code-backed study chats with compact local handoffs;
 - visible, editable teaching prompts and reusable teaching-style controls;
 - local Markdown, Mermaid diagram, and LaTeX math rendering for lesson responses;
@@ -84,7 +84,7 @@ tracker.py on 127.0.0.1:8765  ── /api/bridge/* ──  Coursepath Bridge ext
 - Right after creating the launch, the app opens the provider's new-chat page (`https://chatgpt.com/` or `https://claude.ai/new`) in your default browser. When that tab appears, the extension checks Coursepath for pending launches immediately instead of waiting for its poll, and prepares **that same tab** rather than opening a second one. A tab is reused only if it is fresh, on the launch's provider, still a blank new chat, and not bound to another launch. If the app-opened tab never reaches the extension (for example, your default browser is a different one), the extension opens its own tab once the launch is about 10 seconds old.
 - The extension claims the launch, downloads the prompt and the page-sliced lesson PDF, attaches the PDF, fills in the prompt, and stops. **Attaching the PDF uploads it to ChatGPT or Claude right away, before you press Send**, exactly as dragging it in by hand would. Coursepath and the extension never press Send.
 - After you send the prepared prompt from that tab and the provider gives the chat its own URL, the extension reports it and Coursepath saves it as one of the topic's conversations. A URL change without such a send is offered as **Save this chat?** instead of being linked automatically.
-- Pairing, launches, and links never set **Covered** or **Mastered**. Preparing, creating, or claiming a launch changes no progress, and the app does not mark anything In progress when you click **Start fresh**. Only when the extension successfully links the real provider conversation it prepared does Coursepath move that launch's still-unstarted sections to **In progress**, in the same save that links the chat. A failed, canceled, or expired launch, and a link you attach by hand (including a chat started on your phone or pasted from **Continue on mobile**), change nothing.
+- Pairing, launches, and links never set **Skimmed** or **Done**. Preparing, creating, or claiming a launch changes no progress, and the app does not mark anything In progress when you click **Start fresh**. Only when the extension successfully links the real provider conversation it prepared does Coursepath move that launch's still-unstarted sections to **In progress**, in the same save that links the chat. A failed, canceled, or expired launch, and a link you attach by hand (including a chat started on your phone or pasted from **Continue on mobile**), change nothing.
 - Each launch's lesson PDF (`bridge-<launch id>-….pdf` in the handoff folder) is deleted when the launch expires, when pairing is revoked or redone, or if the launch cannot be created. A failed report keeps it until expiry so the extension can retry. Leftovers from a previous run are swept at startup. Imported course and paper PDFs and prepared handoff excerpts are never deleted.
 - Every authenticated extension request (including its 30-second status poll) counts as a heartbeat. `GET /api/bridge/pairing` reports `active`, `last_seen_at`, and `last_seen_seconds` (memory only, reset on restart).
 - The app's helper code for these screens lives in `static/bridge-ui.js`. The extension and its own documentation live in `extension/` (see `extension/README.md`).
@@ -119,7 +119,7 @@ A chat you start on your phone syncs to your provider account. To attach it to a
 
 ### Progress stays explicit
 
-Starting or linking a chat never records understanding. Preparing a launch changes nothing; at most, a fresh chat that the extension successfully links after you send it marks a still-unstarted section In progress. Attaching a link by hand never changes progress. The study dialog's **Progress** block shows each section's status and offers **Mark covered** (shown as Done in the course map) and **Mark mastered**. Mastered stays disabled until you confirm that you answered substantive retrieval or application questions correctly. These buttons never downgrade a section; use the course map's status menu to correct a mistake. Standalone concepts have no tracked progress.
+Starting or linking a chat never records understanding. Preparing a launch changes nothing; at most, a fresh chat that the extension successfully links after you send it marks a still-unstarted section In progress. Attaching a link by hand never changes progress. The study dialog's **Progress** block shows each section's status and offers **Mark skimmed** and **Mark done**. Done stays disabled until you confirm that you demonstrated understanding with substantive retrieval or application questions. These buttons never downgrade a section; use the course map's status menu to correct a mistake. Standalone concepts have no tracked progress.
 
 ### Fallbacks
 
