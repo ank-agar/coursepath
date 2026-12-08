@@ -58,21 +58,31 @@ ACTIVE_PROCESSES: dict[str, subprocess.Popen[str]] = {}
 CANCELLED_TURNS: set[str] = set()
 VALID_STATUSES = {"unstarted", "studying", "covered", "mastered"}
 # Must equal CFBundleVersion in macos/Info.plist; bump both together when packaging.
-RUNTIME_VERSION = 34
+RUNTIME_VERSION = 36
 
 TEACHING_FEATURES = {
+    "lesson_roadmap": "At the beginning of each lesson, make a roadmap/list of topics you will teach and in which order.",
     "foundations": "Teach from the conceptual basics upward so nothing feels like a leap. Briefly review relevant material Coursepath shows the learner has already covered or mastered, then use it as the base for what comes next.",
     "interactive_mcq": "Use interactive multiple-choice checks that Coursepath can render as clickable choices.",
     "frequent_checks": "Insert comprehension checks frequently, using multiple-choice unless the learner explicitly requests open-ended questions.",
-    "diagrams": "Create diagrams (e.g. Mermaid) to explain things that would benefit from a diagram or visual.",
+    "diagrams": "Create diagrams (e.g. Mermaid, SVG) to explain things that would benefit from a diagram or visual.",
+    "python_examples": "When relevant, include Python examples along the way. Show both the code and its output, and ask me to predict or analyze what code will do before revealing the result when that would help me learn.",
     "analogies": "Use analogies sometimes to explain concepts.",
     "section_checks": "End each substantial section with a few questions that test the learner's level of understanding.",
+}
+
+TEACHING_DEPTHS = {
+    "main-ideas": "Focus on the main ideas, intuition, and essential vocabulary. Move on once I can explain the big picture; avoid exhaustive derivations, edge cases, and problem-set depth unless they are necessary for understanding.",
+    "prerequisite": "Teach to prerequisite depth: build a durable foundation that is sufficient for later courses. Cover the core concepts, notation, and standard applications, but do not add exhaustive course or problem-set depth. This controls depth, not topic selection; do not narrow the assigned material to only what appears in a particular later course.",
+    "full-course": "Teach to full course depth. Cover every concept in the assigned material at the level expected of a strong student who completed the course, including important derivations, assumptions, connections, and representative problem solving. Do not skip concepts for the sake of speed.",
+    "intensive-mastery": "Teach for intensive mastery. Go to the full rigor and depth supported by the course, including derivations or proofs, subtle assumptions, edge cases, difficult applications, and challenging problems. Revisit weak points and require repeated retrieval and application before treating the material as mastered.",
 }
 
 
 def default_teaching_style() -> dict[str, Any]:
     return {
         "preset": "my-learning-style",
+        "depth": "full-course",
         "features": {feature: True for feature in TEACHING_FEATURES},
         "custom": "",
     }
@@ -83,6 +93,7 @@ def normalize_teaching_style(value: Any) -> dict[str, Any]:
     raw_features = raw.get("features") if isinstance(raw.get("features"), dict) else {}
     return {
         "preset": str(raw.get("preset") or "custom")[:80],
+        "depth": str(raw.get("depth")) if raw.get("depth") in TEACHING_DEPTHS else "full-course",
         "features": {
             feature: bool(raw_features.get(feature, False)) for feature in TEACHING_FEATURES
         },
@@ -940,11 +951,12 @@ PORTABLE_TEACHING_FEATURES = {
 def portable_teaching_lines(value: Any) -> list[str]:
     """Teaching preferences phrased for a web chat that cannot run Coursepath."""
     style = normalize_teaching_style(value)
-    lines = [
+    lines = [f"- Learning depth: {TEACHING_DEPTHS[style['depth']]}"]
+    lines.extend([
         f"- {PORTABLE_TEACHING_FEATURES[feature]}"
         for feature, enabled in style["features"].items()
         if enabled
-    ]
+    ])
     if style.get("custom"):
         lines.append(f"- {portable_message_text(style['custom'])}")
     return lines or ["- Use a clear, interactive teaching style and check my understanding."]
@@ -2895,6 +2907,11 @@ def create_bridge_launch(payload: dict[str, Any], created_by: str) -> dict[str, 
     else:
         concept, concept_paper = topic["concept"], topic.get("paper_id")
     style = normalize_teaching_style(style_value) if style_value else default_teaching_style()
+    edited_prompt = str(payload.get("prompt") or "").strip()
+    if len(edited_prompt) > 30_000:
+        raise ValueError("The edited lesson prompt is too long")
+    if edited_prompt:
+        edited_prompt = portable_message_text(edited_prompt)
 
     pdf_error = ""
     pdf_name = ""
@@ -2906,12 +2923,12 @@ def create_bridge_launch(payload: dict[str, Any], created_by: str) -> dict[str, 
         selected = [section for section in course["sections"] if section["id"] in wanted]
         if len(selected) != len(wanted):
             raise ValueError("One or more assigned sections do not exist")
-        prompt = bridge_sections_prompt(state, course, selected, style, include_review, study_context)
+        prompt = edited_prompt or bridge_sections_prompt(state, course, selected, style, include_review, study_context)
         start = min(int(section["start_page"]) for section in selected)
         end = max(int(section["end_page"]) for section in selected)
         page_label = f"PDF pages {start}–{end}"
     else:
-        prompt = bridge_concept_prompt(state, concept, concept_paper, reason, style)
+        prompt = edited_prompt or bridge_concept_prompt(state, concept, concept_paper, reason, style)
 
     reserve_bridge_launch(launch_id)  # Raises 429 before any PDF exists.
     pdf_path: Path | None = None

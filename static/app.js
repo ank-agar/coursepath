@@ -181,20 +181,47 @@ function initializeSidebarResizer() {
 }
 
 const STYLE_FEATURES = [
+  ["lesson_roadmap", "Lesson roadmap"],
   ["foundations", "Basics first"],
   ["interactive_mcq", "Clickable MCQs"],
   ["frequent_checks", "Frequent checks"],
   ["diagrams", "Diagrams"],
+  ["python_examples", "Python examples"],
   ["analogies", "Analogies"],
   ["section_checks", "Section checks"],
 ];
 
 const STYLE_PROMPTS = {
+  lesson_roadmap: "At the beginning of each lesson, make a roadmap/list of topics you will teach and in which order.",
   foundations: "Teach from the conceptual basics upward so nothing feels like a leap. Briefly review relevant material Coursepath shows I’ve already covered or mastered, then use it as the base for what comes next.",
   interactive_mcq: "Use clickable multiple-choice checks that reveal whether my answer is correct and explain why.",
-  diagrams: "Create diagrams (e.g. Mermaid) to explain things that would benefit from a diagram or visual.",
+  diagrams: "Create diagrams (e.g. Mermaid, SVG) to explain things that would benefit from a diagram or visual.",
+  python_examples: "When relevant, include Python examples along the way. Show both the code and its output, and ask me to predict or analyze what code will do before revealing the result when that would help me learn.",
   analogies: "Use analogies sometimes to explain concepts.",
   section_checks: "End each substantial section with a few questions that test my level of understanding.",
+};
+
+const LEARNING_DEPTHS = {
+  "main-ideas": {
+    label: "Main ideas",
+    description: "Learn the big picture efficiently, then move on.",
+    prompt: "Focus on the main ideas, intuition, and essential vocabulary. Move on once I can explain the big picture; avoid exhaustive derivations, edge cases, and problem-set depth unless they are necessary for understanding.",
+  },
+  prerequisite: {
+    label: "Prerequisite depth",
+    description: "Build a durable foundation for later courses without exhaustive course intensity.",
+    prompt: "Teach to prerequisite depth: build a durable foundation that is sufficient for later courses. Cover the core concepts, notation, and standard applications, but do not add exhaustive course or problem-set depth. This controls depth, not topic selection; do not narrow the assigned material to only what appears in a particular later course.",
+  },
+  "full-course": {
+    label: "Full course depth",
+    description: "Cover every assigned concept at the level of a strong course student.",
+    prompt: "Teach to full course depth. Cover every concept in the assigned material at the level expected of a strong student who completed the course, including important derivations, assumptions, connections, and representative problem solving. Do not skip concepts for the sake of speed.",
+  },
+  "intensive-mastery": {
+    label: "Intensive mastery",
+    description: "Use maximal rigor, hard applications, and repeated mastery checks.",
+    prompt: "Teach for intensive mastery. Go to the full rigor and depth supported by the course, including derivations or proofs, subtle assumptions, edge cases, difficult applications, and challenging problems. Revisit weak points and require repeated retrieval and application before treating the material as mastered.",
+  },
 };
 
 const FREQUENT_MCQ_PROMPT = "- Insert comprehension checks frequently, not only at the end. Make these checks multiple-choice unless I explicitly ask for open-ended questions.";
@@ -210,24 +237,27 @@ const LEGACY_MANAGED_INSTRUCTION_BLOCKS = [
 const STYLE_PRESETS = {
   "my-learning-style": {
     name: "My learning style",
+    depth: "full-course",
     features: Object.fromEntries(STYLE_FEATURES.map(([id]) => [id, true])),
     custom: "",
   },
   "straight-explanation": {
     name: "Straight explanation",
+    depth: "main-ideas",
     features: Object.fromEntries(STYLE_FEATURES.map(([id]) => [id, false])),
     custom: "",
   },
   "exam-practice": {
     name: "Exam practice",
-    features: { foundations: false, frequent_checks: true, interactive_mcq: true, diagrams: false, analogies: false, section_checks: true },
+    depth: "full-course",
+    features: { lesson_roadmap: true, foundations: false, frequent_checks: true, interactive_mcq: true, diagrams: false, analogies: false, section_checks: true },
     custom: "",
   },
 };
 
 function styleFromPreset(preset = "my-learning-style") {
   const source = STYLE_PRESETS[preset] || STYLE_PRESETS["my-learning-style"];
-  return { preset, features: { ...source.features }, custom: source.custom || "" };
+  return { preset, depth: source.depth || "full-course", features: { ...source.features }, custom: source.custom || "" };
 }
 
 function managedInstructionBlocks(style) {
@@ -245,12 +275,14 @@ function managedInstructionBlocks(style) {
 }
 
 function teachingPrompt(style) {
-  const lines = managedInstructionBlocks(style);
+  const depth = LEARNING_DEPTHS[style?.depth] || LEARNING_DEPTHS["full-course"];
+  const lines = [`- Learning depth: ${depth.prompt}`, ...managedInstructionBlocks(style)];
   if (style?.custom?.trim()) lines.push(`- ${style.custom.trim()}`);
   return lines.length ? `Teaching instructions:\n${lines.join("\n")}` : "";
 }
 
 const ALL_MANAGED_INSTRUCTION_BLOCKS = [
+  ...Object.values(LEARNING_DEPTHS).map((depth) => `- Learning depth: ${depth.prompt}`),
   ...Object.values(STYLE_PROMPTS).map((prompt) => `- ${prompt}`),
   FREQUENT_MCQ_PROMPT,
   FREQUENT_OPEN_PROMPT,
@@ -298,11 +330,23 @@ function styleOptions() {
 function setStyleEditor(scope, value) {
   const style = value || styleFromPreset();
   const preset = el(`${scope}StylePreset`);
+  const depth = el(`${scope}StyleDepth`);
   const chips = el(`${scope}StyleChips`);
   const custom = el(`${scope}StyleCustom`);
   if (!preset || !chips) return;
   preset.innerHTML = styleOptions();
   preset.value = STYLE_PRESETS[style.preset] ? style.preset : "custom";
+  if (depth) {
+    depth.innerHTML = Object.entries(LEARNING_DEPTHS).map(([id, option]) => `<option value="${id}">${escapeHtml(option.label)}</option>`).join("");
+    depth.value = LEARNING_DEPTHS[style.depth] ? style.depth : "full-course";
+    const description = el(`${scope}DepthDescription`);
+    if (description) description.textContent = LEARNING_DEPTHS[depth.value].description;
+    depth.onchange = () => {
+      preset.value = "custom";
+      if (description) description.textContent = LEARNING_DEPTHS[depth.value].description;
+      styleEditorChanged(scope);
+    };
+  }
   chips.innerHTML = STYLE_FEATURES.map(([id, label]) => `<label class="style-check"><input type="checkbox" data-style-feature="${id}" ${style.features?.[id] ? "checked" : ""} /><span>${label}</span></label>`).join("");
   if (custom) custom.value = style.custom || "";
   preset.onchange = () => {
@@ -320,12 +364,13 @@ function setStyleEditor(scope, value) {
 
 function collectStyleEditor(scope) {
   const preset = el(`${scope}StylePreset`);
+  const depth = el(`${scope}StyleDepth`);
   const custom = el(`${scope}StyleCustom`);
   const features = {};
   el(`${scope}StyleChips`)?.querySelectorAll("[data-style-feature]").forEach((checkbox) => {
     features[checkbox.dataset.styleFeature] = checkbox.checked;
   });
-  return { preset: preset?.value || "custom", features, custom: custom?.value.trim() || "" };
+  return { preset: preset?.value || "custom", depth: depth?.value || "full-course", features, custom: custom?.value.trim() || "" };
 }
 
 function draftKey(threadId) {
@@ -396,32 +441,11 @@ function statusLegend() {
 function renderSidebar() {
   const courses = state.data?.courses || [];
   const papers = state.data?.papers || [];
-  const threads = state.data?.threads || [];
   el("courseCount").textContent = courses.length;
   el("courseNav").innerHTML = courses.map((course) => `<button class="nav-item ${state.view.type === "course" && state.view.id === course.id ? "active" : ""}" data-course="${course.id}"><span>${escapeHtml(course.code)}</span><b>${course.metrics.coverage}%</b></button>`).join("") || `<span class="nav-item">No courses yet</span>`;
   el("paperNav").innerHTML = papers.map((paper) => `<button class="nav-item ${state.view.type === "paper" && state.view.id === paper.id ? "active" : ""}" data-paper="${paper.id}"><span>${escapeHtml(paper.title)}</span><b>${paper.status === "ready" ? "✓" : "…"}</b></button>`).join("") || `<span class="nav-item">No papers yet</span>`;
-  const query = state.threadQuery.trim().toLowerCase();
-  const matches = (thread) => !query || [thread.title, ...(thread.messages || []).map((message) => message.text)].join(" ").toLowerCase().includes(query);
-  const threadButton = (thread) => {
-    const provider = thread.provider === "claude" ? "Claude Code" : "Codex";
-    return `<button class="nav-item ${state.view.type === "thread" && state.view.id === thread.id ? "active" : ""}" data-thread="${thread.id}"><span>${escapeHtml(thread.title)}</span><b class="thread-provider" title="${provider}" aria-label="${provider}">${thread.provider === "claude" ? "A" : "◎"}</b></button>`;
-  };
-  const activeThreads = threads.filter((thread) => !thread.archived && matches(thread)).slice().reverse();
-  const archivedThreads = threads.filter((thread) => thread.archived && matches(thread)).slice().reverse();
-  el("threadNav").innerHTML = activeThreads.map(threadButton).join("") || `<span class="nav-empty">${query ? "No matching chats" : "No chats yet"}</span>`;
-  el("archivedThreadNav").innerHTML = archivedThreads.map(threadButton).join("");
-  el("archivedChats").hidden = archivedThreads.length === 0;
-  el("archivedCount").textContent = archivedThreads.length;
-  el("threadSearch").value = state.threadQuery;
   document.querySelectorAll("[data-course]").forEach((button) => button.addEventListener("click", () => navigate("course", button.dataset.course)));
   document.querySelectorAll("[data-paper]").forEach((button) => button.addEventListener("click", () => navigate("paper", button.dataset.paper)));
-  document.querySelectorAll("[data-thread]").forEach((button) => button.addEventListener("click", () => navigate("thread", button.dataset.thread)));
-  el("threadSearch").oninput = (event) => {
-    state.threadQuery = event.target.value;
-    renderSidebar();
-    el("threadSearch").focus();
-    el("threadSearch").setSelectionRange(state.threadQuery.length, state.threadQuery.length);
-  };
 }
 
 function renderHome() {
@@ -431,7 +455,7 @@ function renderHome() {
   const required = papers.flatMap((paper) => paper.recommendations || []).filter((item) => item.priority === "required").length;
   main.innerHTML = `
     <div class="page-heading">
-      <div><h1>Courses</h1><p class="subtitle">Keep your place between focused Codex study chats.</p></div>
+      <div><h1>Courses</h1><p class="subtitle">Keep your place across focused ChatGPT and Claude study chats.</p></div>
     </div>
     <div class="summary-grid">
       <div class="metric-card"><strong>${courses.length}</strong><span>courses</span></div>
@@ -1404,7 +1428,6 @@ function showHandoff(prompt, title = "Ready for Codex", metadata = {}, studyTopi
   el("attachChatDetails").open = false;
   el("handoffChatHistory")?.removeAttribute("open");
   el("handoffPromptDetails")?.removeAttribute("open");
-  el("containedChatDetails")?.removeAttribute("open");
   el("handoffProgress")?.removeAttribute("open");
   el("manualHandoffDetails")?.removeAttribute("open");
   el("handoffOtherOptions")?.removeAttribute("open");
@@ -1424,51 +1447,12 @@ function showHandoff(prompt, title = "Ready for Codex", metadata = {}, studyTopi
       ? `Coursepath could not make the lesson PDF: ${metadata.excerpt_error}`
       : "Copy this prompt to use it outside Coursepath.";
   setStyleEditor("launch", state.launchTeachingStyle);
-  el("launchPromptPreview").value = [prompt.trim(), teachingPrompt(state.launchTeachingStyle)].filter(Boolean).join("\n\n");
-  updateProviderButtons();
+  const providerPrompt = String(metadata.portable_prompt || prompt).trim();
+  el("launchPromptPreview").value = [providerPrompt, teachingPrompt(state.launchTeachingStyle)].filter(Boolean).join("\n\n");
   renderBrowserChatChoices();
   renderTopicProgress();
   handoffDialog.showModal();
-  loadProviders();
   if (state.activeTopic) loadBridgeStatus();
-}
-
-function updateProviderButtons() {
-  const chatgpt = state.providers?.chatgpt;
-  const claude = state.providers?.claude;
-  // The server rechecks authentication when a chat starts. Keep an installed
-  // provider actionable when a cached status check is stale or temporarily
-  // unavailable instead of trapping the learner behind a disabled button.
-  el("startChatGPT").disabled = chatgpt?.available === false;
-  el("startClaude").disabled = claude?.available === false;
-  el("startChatGPT").title = chatgpt?.available === false ? "Install Codex CLI to use Codex" : "";
-  el("startClaude").title = claude?.available === false ? "Install Claude Code to use Claude Code" : "";
-}
-
-async function loadProviders() {
-  try {
-    state.providers = await request("/api/providers");
-    updateProviderButtons();
-    renderAccounts();
-  } catch (error) { toast(error.message); }
-}
-
-function renderAccounts() {
-  if (!state.providers) return;
-  el("accountList").innerHTML = ["chatgpt", "claude"].map((id) => {
-    const provider = state.providers[id];
-    const stateText = provider.connected ? "Connected" : provider.available ? "Not connected" : "Not installed";
-    return `<div class="account-row"><div><strong>${escapeHtml(provider.label)}</strong><span>${escapeHtml(provider.detail)}</span></div><div class="account-action"><span class="connection-status ${provider.connected ? "connected" : ""}">${stateText}</span>${provider.available && !provider.connected ? `<button class="button small" data-connect-provider="${id}">Connect</button>` : ""}</div></div>`;
-  }).join("");
-  document.querySelectorAll("[data-connect-provider]").forEach((button) => button.addEventListener("click", async () => {
-    button.disabled = true;
-    try {
-      await request(`/api/providers/${button.dataset.connectProvider}/connect`, { method: "POST" });
-      const provider = state.providers?.[button.dataset.connectProvider];
-      toast(`Finish connecting ${provider?.label || "the provider"} in your browser`);
-      setTimeout(loadProviders, 2500);
-    } catch (error) { toast(error.message); button.disabled = false; }
-  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -1757,6 +1741,7 @@ async function startFreshBrowserChat(provider) {
       topic: active.topic,
       title: active.title,
       purpose: el("threadPurpose").value,
+      prompt: el("launchPromptPreview").value,
       teachingStyle: state.launchTeachingStyle,
       includeReview: true,
       reason: active.reason,
@@ -1913,28 +1898,6 @@ async function setTopicStatus(status) {
   } catch (error) { toast(error.message); }
 }
 
-async function startProviderChat(provider) {
-  if (!state.activeHandoff) return;
-  const button = provider === "claude" ? el("startClaude") : el("startChatGPT");
-  button.disabled = true;
-  try {
-    state.launchTeachingStyle = collectStyleEditor("launch");
-    const prompt = el("launchPromptPreview").value.trim();
-    const result = await request("/api/threads/start", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ provider, ...state.activeHandoff, prompt, teaching_style: state.launchTeachingStyle }),
-    });
-    handoffDialog.close();
-    await loadState();
-    navigate("thread", result.thread.id);
-  } catch (error) {
-    toast(error.message);
-    await loadProviders();
-    updateProviderButtons();
-  }
-}
-
 function selectedWebTarget() {
   return document.querySelector("[data-web-target][aria-pressed='true']")?.dataset.webTarget || "chatgpt";
 }
@@ -2084,7 +2047,7 @@ async function openAccounts() {
   el("bridgeSettingsStatus").textContent = "";
   renderBridgeSettings();
   accountsDialog.showModal();
-  await Promise.all([loadProviders(), loadBridgeStatus()]);
+  await loadBridgeStatus();
   if (state.pairingCode && state.pairingCode.expiresAt > Date.now()) startPairingTimers();
 }
 el("accountsButton").addEventListener("click", openAccounts);
@@ -2221,8 +2184,6 @@ el("revealBridgeExtension").addEventListener("click", () => {
   window.webkit.messageHandlers.revealBridgeExtension.postMessage("reveal");
   el("bridgeSettingsStatus").textContent = "Showing the Coursepath Bridge folder in Finder. Select it in Load unpacked.";
 });
-el("startChatGPT").addEventListener("click", () => startProviderChat("chatgpt"));
-el("startClaude").addEventListener("click", () => startProviderChat("claude"));
 
 function preferredTheme() {
   const saved = localStorage.getItem("coursepath-theme");
@@ -2291,6 +2252,5 @@ initializeSidebarCollapse();
 initializeLearningPaneZoom();
 state.preferredProvider = readPreferredProvider();
 loadState();
-loadProviders();
 loadBridgeStatus();
 setInterval(() => loadState(true), 2000);

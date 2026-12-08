@@ -335,6 +335,21 @@ class LaunchTests(BridgeTestBase):
         launch = tracker.create_bridge_launch({"provider": provider, "topic": topic}, "extension")
         return launch["id"]
 
+    def test_app_edited_prompt_is_the_prompt_handed_to_the_provider(self):
+        launch = tracker.create_bridge_launch(
+            {
+                "provider": "chatgpt",
+                "topic": {"kind": "sections", "course_id": "cs-test", "section_ids": ["cs-test-3"]},
+                "prompt": "Teach this in my preferred order and use an SVG diagram.",
+            },
+            "app",
+        )
+        claim = tracker.claim_bridge_launch(launch["id"])["claim_token"]
+        self.assertEqual(
+            tracker.bridge_launch_data(launch["id"], claim)["prompt"],
+            "Teach this in my preferred order and use an SVG diagram.",
+        )
+
     def test_only_successful_auto_link_marks_unstarted_targets_studying(self):
         before = self.statuses()
         revision = tracker.read_state()["revision"]

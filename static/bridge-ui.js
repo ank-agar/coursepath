@@ -197,11 +197,11 @@
     if (!style || typeof style !== "object") return null;
     const features = {};
     Object.entries(style.features || {}).forEach(([id, enabled]) => { features[id] = Boolean(enabled); });
-    return { preset: String(style.preset || "custom"), features, custom: String(style.custom || "") };
+    return { preset: String(style.preset || "custom"), depth: String(style.depth || "full-course"), features, custom: String(style.custom || "") };
   }
 
   /** Body for POST /api/bridge/launches. */
-  function launchPayload({ provider, topic, title = "", purpose = "", teachingStyle = null, includeReview = true, reason = "", studyContext = null }) {
+  function launchPayload({ provider, topic, title = "", purpose = "", prompt = "", teachingStyle = null, includeReview = true, reason = "", studyContext = null }) {
     if (!PROVIDERS[provider]) throw new Error("Choose ChatGPT or Claude");
     if (!topic || !topic.kind) throw new Error("Choose what to study");
     const payload = {
@@ -211,6 +211,8 @@
       purpose: String(purpose || "").trim().slice(0, 500),
       include_review: includeReview !== false,
     };
+    const editedPrompt = String(prompt || "").trim();
+    if (editedPrompt) payload.prompt = editedPrompt.slice(0, 30_000);
     const style = teachingStylePayload(teachingStyle);
     if (style) payload.teaching_style = style;
     if (topic.kind === "concept" && String(reason || "").trim()) payload.reason = String(reason).trim().slice(0, 2000);

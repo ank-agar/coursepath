@@ -26,7 +26,7 @@
             <span class="theme-icon theme-icon-moon" aria-hidden="true">☾</span>
           </button>
           <button class="button ghost" id="settingsButton">Storage</button>
-          <button class="button ghost" id="accountsButton">Accounts</button>
+          <button class="button ghost" id="accountsButton">Browser</button>
           <button class="button ghost" id="importPaperButton">Add paper</button>
           <button class="button primary" id="importCourseButton">Import course</button>
         </div>
@@ -39,13 +39,6 @@
           <div id="courseNav"></div>
           <p class="nav-heading">Research papers</p>
           <div id="paperNav"></div>
-          <p class="nav-heading">Chats</p>
-          <input class="sidebar-search" id="threadSearch" type="search" placeholder="Search chats" aria-label="Search chats" />
-          <div id="threadNav"></div>
-          <details class="archived-chats" id="archivedChats" hidden>
-            <summary>Archived <span id="archivedCount">0</span></summary>
-            <div id="archivedThreadNav"></div>
-          </details>
         </nav>
         <p class="sidebar-note">Progress stays local with a daily state snapshot.</p>
       </aside>
@@ -109,6 +102,11 @@
             <label for="launchStylePreset">How should it teach?</label>
             <select id="launchStylePreset" aria-label="Teaching style preset"></select>
           </div>
+          <div class="learning-depth-control">
+            <label for="launchStyleDepth">Learning depth</label>
+            <select id="launchStyleDepth" aria-label="Learning depth"></select>
+            <p id="launchDepthDescription"></p>
+          </div>
           <div class="style-checklist" id="launchStyleChips"></div>
           <label class="style-custom-label" for="launchStyleCustom">Anything else? <span class="optional">optional</span></label>
           <input id="launchStyleCustom" class="style-custom" maxlength="500" placeholder="e.g. use examples from tomato farming" />
@@ -148,14 +146,6 @@
 
         <details class="handoff-other-options" id="handoffOtherOptions">
           <summary>Other options</summary>
-          <details class="study-choice-group contained-chat-group" id="containedChatDetails">
-            <summary id="containedChatTitle">Contained chat inside Coursepath</summary>
-            <p class="study-choice-note">Runs through your local Codex or Claude Code login. These chats stay in Coursepath and do not appear in your ChatGPT or Claude history.</p>
-            <div class="provider-actions">
-              <button class="button provider-button" id="startChatGPT"><span class="provider-mark">◎</span>Start locally with Codex</button>
-              <button class="button provider-button" id="startClaude"><span class="provider-mark">A</span>Start locally with Claude Code</button>
-            </div>
-          </details>
           <div class="handoff-attachment" id="handoffAttachment" hidden>
             <span class="handoff-pdf-mark">PDF</span>
             <div><strong id="handoffPdfName"></strong><span id="handoffPdfPages"></span></div>
@@ -175,14 +165,9 @@
     <dialog id="accountsDialog">
       <div class="dialog-card accounts-card">
         <div class="dialog-heading">
-          <div><h2>Accounts</h2><p>Connect the local Codex and Claude Code apps and the Coursepath Bridge browser extension. No API keys.</p></div>
+          <div><h2>Browser connection</h2><p>Connect Coursepath to ChatGPT and Claude through the browser extension. No API keys.</p></div>
           <button class="icon-button" type="button" data-close-dialog="accountsDialog" aria-label="Close">×</button>
         </div>
-        <section class="accounts-section" aria-labelledby="localAccountsTitle">
-          <h3 id="localAccountsTitle">Contained chats</h3>
-          <div class="account-list" id="accountList"></div>
-          <p class="form-note">These local sessions stay in Coursepath and do not appear in your ChatGPT or Claude website history. Usage follows the account connected to each CLI.</p>
-        </section>
         <section class="accounts-section bridge-settings" id="bridgeSettings" aria-labelledby="bridgeSettingsTitle">
           <div class="bridge-settings-heading">
             <h3 id="bridgeSettingsTitle">Browser extension</h3>

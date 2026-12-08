@@ -114,6 +114,16 @@ class MobileHandoffTests(unittest.TestCase):
         section = {"status": "mastered"}
         self.assertIn("established background", tracker.section_teaching_depth(section))
 
+    def test_default_teaching_style_includes_depth_roadmap_and_python(self):
+        style = tracker.default_teaching_style()
+        self.assertEqual(style["depth"], "full-course")
+        self.assertTrue(style["features"]["lesson_roadmap"])
+        self.assertTrue(style["features"]["python_examples"])
+        lines = tracker.portable_teaching_lines(style)
+        self.assertIn("Learning depth:", lines[0])
+        self.assertTrue(any("roadmap/list" in line for line in lines))
+        self.assertTrue(any("Python examples" in line for line in lines))
+
     def test_paper_study_handoff_preserves_priority_reason_and_concepts(self):
         with mock.patch.object(
             tracker,
