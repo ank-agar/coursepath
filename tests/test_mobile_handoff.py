@@ -110,6 +110,26 @@ class MobileHandoffTests(unittest.TestCase):
         self.assertEqual(result["excerpt_page_count"], 5)
         self.assertEqual(result["portable_char_count"], len(portable))
 
+    def test_study_handoff_builds_on_nearby_covered_material(self):
+        state = tracker.read_state()
+        state["courses"][0]["sections"].insert(0, {
+            "id": "cs-test-prior",
+            "title": "Lecture 0 Foundations",
+            "start_page": 1,
+            "end_page": 1,
+            "status": "covered",
+        })
+        tracker.write_state(state)
+        excerpt = tracker.HANDOFF_DIR / "lesson.pdf"
+        with mock.patch.object(tracker, "splice_study_pdf", return_value=(excerpt, 1, 5)):
+            portable = tracker.prepare_study_handoff(
+                "cs-test", target_pages=5, section_ids=[self.section_id]
+            )["portable_prompt"]
+        self.assertIn("# Recorded Coursepath progress elsewhere in this course", portable)
+        self.assertIn("Covered (seen; mastery not yet recorded): Lecture 0 Foundations", portable)
+        self.assertIn("build on it after a quick recall check", portable)
+        self.assertIn("This does not mean I am new to the course", portable)
+
     def test_study_depth_uses_mastered_material_as_a_base(self):
         section = {"status": "mastered"}
         self.assertIn("established background", tracker.section_teaching_depth(section))

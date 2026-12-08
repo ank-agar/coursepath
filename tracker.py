@@ -58,7 +58,7 @@ ACTIVE_PROCESSES: dict[str, subprocess.Popen[str]] = {}
 CANCELLED_TURNS: set[str] = set()
 VALID_STATUSES = {"unstarted", "studying", "covered", "mastered"}
 # Must equal CFBundleVersion in macos/Info.plist; bump both together when packaging.
-RUNTIME_VERSION = 36
+RUNTIME_VERSION = 37
 
 TEACHING_FEATURES = {
     "lesson_roadmap": "At the beginning of each lesson, make a roadmap/list of topics you will teach and in which order.",
@@ -1685,7 +1685,10 @@ def build_portable_study_packet(
     recent_lines = "\n".join(
         f"- {portable_message_text(session.get('summary') or 'Prior Coursepath session')}"
         for session in recent_sessions
-    ) or "- No prior Coursepath session summaries are recorded."
+    ) or (
+        "- No prior Coursepath session summaries are recorded. This does not mean I am new to the "
+        "course; use the recorded section progress elsewhere in this prompt as my learning baseline."
+    )
     review_instruction = (
         "Begin with a short retrieval review based on the progress summaries, then calibrate the lesson "
         "to what I actually remember."
@@ -1773,6 +1776,11 @@ def prepare_study_handoff(
         recent_sessions,
         include_review,
         study_context,
+        extra_context=(
+            recorded_course_progress_block(state, course, selected)
+            + "\n\n"
+            + bridge_limitations_block()
+        ),
     )
     prompt = (
         f"Start the prepared Coursepath study session in `{handoff_path.resolve()}`. "
@@ -1955,16 +1963,24 @@ def apply_section_replacements(
             if candidate in overlap_statuses:
                 status = candidate
                 break
-        new_sections.append(
-            {
-                "id": str(item.get("id") or f"{course_id}-{start_page:04d}"),
-                "title": str(item.get("title") or f"Pages {start_page}–{end_page}"),
-                "start_page": start_page,
-                "end_page": end_page,
-                "status": str(item.get("status") or status),
-                "updated_at": now_iso(),
-            }
-        )
+        replacement = {
+            "id": str(item.get("id") or f"{course_id}-{start_page:04d}"),
+            "title": str(item.get("title") or f"Pages {start_page}–{end_page}"),
+            "start_page": start_page,
+            "end_page": end_page,
+            "status": str(item.get("status") or status),
+            "updated_at": now_iso(),
+        }
+        # Optional hierarchy metadata lets the course map show chapter dividers
+        # without turning those dividers into duplicate, progress-bearing rows.
+        for key in ("chapter_number", "chapter_title", "section_number"):
+            value = str(item.get(key) or "").strip()
+            if value:
+                replacement[key] = value
+        for key in ("chapter_start_page", "chapter_end_page"):
+            if item.get(key) is not None:
+                replacement[key] = max(1, min(course["page_count"], int(item[key])))
+        new_sections.append(replacement)
     course["sections"] = sorted(new_sections, key=lambda item: item["start_page"])
 
 
@@ -2554,7 +2570,19 @@ def verified_progress_lines(
         section for section in course["sections"]
         if section["id"] not in exclude_ids and section.get("status") in {"mastered", "covered"}
     ]
-    rows.sort(key=lambda section: section.get("status") != "mastered")
+    selected = [section for section in course["sections"] if section["id"] in exclude_ids]
+    if selected:
+        target_start = min(int(section["start_page"]) for section in selected)
+        target_end = max(int(section["end_page"]) for section in selected)
+
+        def relevance(section: dict[str, Any]) -> tuple[int, bool, int]:
+            start, end = int(section["start_page"]), int(section["end_page"])
+            distance = target_start - end if end < target_start else start - target_end if start > target_end else 0
+            return max(0, distance), section.get("status") != "mastered", start
+
+        rows.sort(key=relevance)
+    else:
+        rows.sort(key=lambda section: section.get("status") != "mastered")
     lines = []
     for section in rows[:limit]:
         # A status can be set by hand, so "demonstrated" is reserved for
@@ -2576,6 +2604,19 @@ def verified_progress_lines(
     if len(rows) > limit:
         lines.append(f"- …and {len(rows) - limit} more sections with recorded progress.")
     return lines or ["- No other sections in this course have recorded progress yet."]
+
+
+def recorded_course_progress_block(
+    state: dict[str, Any], course: dict[str, Any], selected: list[dict[str, Any]]
+) -> str:
+    progress = verified_progress_lines(state, course, {section["id"] for section in selected})
+    return (
+        "# Recorded Coursepath progress elsewhere in this course\n\n"
+        "These statuses come from Coursepath's records; a section is described as demonstrated only when "
+        "Coursepath holds mastery evidence for it. Treat mastered material as established background "
+        "after a brief check; treat covered material as prior exposure and build on it after a quick recall check.\n\n"
+        + "\n".join(progress)
+    )
 
 
 def bridge_limitations_block() -> str:
@@ -2600,13 +2641,8 @@ def bridge_sections_prompt(
         if session.get("course_id") == course["id"]
     ][-3:]
     portable_sections = [{**section, "title": short_text(section["title"], 200)} for section in selected]
-    progress = verified_progress_lines(state, course, {section["id"] for section in selected})
     extra = (
-        "# Recorded Coursepath progress elsewhere in this course\n\n"
-        "These statuses come from Coursepath's records; a section is described as demonstrated only when "
-        "Coursepath holds mastery evidence for it. Treat mastered material as established background "
-        "after a brief check; treat covered material as exposure only.\n\n"
-        + "\n".join(progress)
+        recorded_course_progress_block(state, course, selected)
         + "\n\n# Teaching preferences\n\n"
         + "\n".join(portable_teaching_lines(teaching_style))
         + "\n\n"

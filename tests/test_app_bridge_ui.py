@@ -134,6 +134,17 @@ class StaticUiContractTests(unittest.TestCase):
             with self.subTest(marker=marker):
                 self.assertIn(marker, self.app)
 
+    def test_course_map_supports_chapter_grouping_without_duplicate_rows(self):
+        course_map = self.app[self.app.index("function courseSectionList"):self.app.index("function renderCourse")]
+        self.assertIn("chapter_number", course_map)
+        self.assertIn("chapter_title", course_map)
+        self.assertIn("chapter_start_page", course_map)
+        self.assertIn("chapter_end_page", course_map)
+        self.assertIn('class="course-chapter"', course_map)
+        self.assertIn('section-row${chapterNumber ? " has-chapter" : ""}', course_map)
+        self.assertIn("courseSectionList(course)", self.app)
+        self.assertIn(".course-chapter {", self.css)
+
     def test_style_rules(self):
         new_css = self.css[self.css.index("/* Study choices:"):self.css.index("@media (max-width: 820px)")]
         # New rules use the existing theme variables only, so light/dark modes stay consistent.

@@ -482,6 +482,43 @@ function paperRow(paper) {
   return `<article class="paper-row" data-open-paper="${paper.id}"><div><h3>${escapeHtml(paper.title)}</h3><p>${detail}</p></div><span class="status-pill ${paper.status}">${paper.status === "ready" ? "Mapped" : "Analyze"}</span></article>`;
 }
 
+function courseSectionList(course) {
+  const chapterRanges = new Map();
+  course.sections.forEach((section) => {
+    const chapterNumber = String(section.chapter_number || "").trim();
+    if (!chapterNumber) return;
+    const current = chapterRanges.get(chapterNumber) || {
+      title: String(section.chapter_title || "").trim(),
+      start: Number(section.chapter_start_page || section.start_page),
+      end: Number(section.chapter_end_page || section.end_page),
+    };
+    current.start = Math.min(current.start, Number(section.chapter_start_page || section.start_page));
+    current.end = Math.max(current.end, Number(section.chapter_end_page || section.end_page));
+    chapterRanges.set(chapterNumber, current);
+  });
+
+  let previousChapter = null;
+  return course.sections.map((section) => {
+    const chapterNumber = String(section.chapter_number || "").trim();
+    let chapterHeader = "";
+    if (chapterNumber && chapterNumber !== previousChapter) {
+      const chapter = chapterRanges.get(chapterNumber);
+      chapterHeader = `<div class="course-chapter">
+        <strong>${escapeHtml(chapterNumber)} ${escapeHtml(chapter?.title || "")}</strong>
+        <small>PDF pages ${chapter?.start}–${chapter?.end}</small>
+      </div>`;
+    }
+    previousChapter = chapterNumber || null;
+    return `${chapterHeader}<div class="section-row${chapterNumber ? " has-chapter" : ""}">
+      <div class="section-title"><span class="status-block ${section.status}"></span><div><strong>${escapeHtml(section.title)}</strong><small>PDF pages ${section.start_page}–${section.end_page}${savedChatLabel(BridgeUI.savedChatCountForSection(bridgeConversations(), course.id, section.id, state.data.courses))}</small></div></div>
+      <select class="section-status" data-section="${section.id}" aria-label="Status for ${escapeHtml(section.title)}">
+        ${["unstarted", "studying", "covered", "mastered"].map((status) => `<option value="${status}" ${section.status === status ? "selected" : ""}>${statusLabel(status)}</option>`).join("")}
+      </select>
+      <div class="section-actions"><button class="button ghost small" data-study-section="${section.id}">Study this section</button></div>
+    </div>`;
+  }).join("");
+}
+
 function renderCourse(course) {
   main.innerHTML = `
     <div class="page-heading"><div><h1>${escapeHtml(course.name)}</h1><p class="subtitle">${escapeHtml(course.code)} · ${course.page_count} PDF pages · ${course.sections.length} sections</p></div></div>
@@ -492,14 +529,7 @@ function renderCourse(course) {
       <a class="button ghost" href="/api/courses/${encodeURIComponent(course.id)}/pdf" target="_blank">Open reader</a>
     </div>
     <div class="section-heading"><h2>Course map</h2>${statusLegend()}</div>
-    <div class="section-list">${course.sections.map((section) => `
-      <div class="section-row">
-        <div class="section-title"><span class="status-block ${section.status}"></span><div><strong>${escapeHtml(section.title)}</strong><small>PDF pages ${section.start_page}–${section.end_page}${savedChatLabel(BridgeUI.savedChatCountForSection(bridgeConversations(), course.id, section.id, state.data.courses))}</small></div></div>
-        <select class="section-status" data-section="${section.id}" aria-label="Status for ${escapeHtml(section.title)}">
-          ${["unstarted", "studying", "covered", "mastered"].map((status) => `<option value="${status}" ${section.status === status ? "selected" : ""}>${statusLabel(status)}</option>`).join("")}
-        </select>
-        <div class="section-actions"><button class="button ghost small" data-study-section="${section.id}">Study this section</button></div>
-      </div>`).join("")}</div>
+    <div class="section-list">${courseSectionList(course)}</div>
   `;
   el("prepareStudy").addEventListener("click", () => prepareStudy(course.id, Number(el("studyPages").value || 10)));
   document.querySelectorAll(".section-status").forEach((select) => select.addEventListener("change", async () => {
