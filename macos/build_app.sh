@@ -42,6 +42,28 @@ cp -R "$PROJECT_ROOT/static" "$RUNTIME_SEED/static"
 cp -R "$PROJECT_ROOT/templates" "$RUNTIME_SEED/templates"
 mkdir -p "$RUNTIME_SEED/data/courses" "$RUNTIME_SEED/data/papers"
 
+# Package the Coursepath Bridge browser extension without its tests or
+# developer-only files. The app bundle carries a copy that the native wrapper
+# installs to ~/Library/Application Support/Coursepath/Coursepath Bridge (a
+# stable path for Load unpacked; see Accounts > Reveal extension folder). The
+# same clean folder is also written to outputs/Coursepath Bridge.
+EXTENSION_OUT="$PROJECT_ROOT/outputs/Coursepath Bridge"
+mkdir -p "$EXTENSION_OUT"
+rsync -a --delete \
+  --exclude 'tests/' \
+  --exclude 'SMOKE_CHECKLIST.md' \
+  --exclude 'node_modules/' \
+  --exclude 'package*.json' \
+  --exclude '.DS_Store' \
+  --exclude '.*' \
+  "$PROJECT_ROOT/extension/" "$EXTENSION_OUT/"
+date -u +%Y%m%dT%H%M%SZ > "$EXTENSION_OUT/.coursepath-build"
+if [ ! -f "$EXTENSION_OUT/manifest.json" ] || [ -e "$EXTENSION_OUT/tests" ]; then
+  echo "Extension packaging failed" >&2
+  exit 1
+fi
+cp -R "$EXTENSION_OUT" "$RESOURCES/extension"
+
 cp "$PROJECT_ROOT/macos/Info.plist" "$CONTENTS/Info.plist"
 RUNTIME_VERSION="$(sed -n 's/^RUNTIME_VERSION = \([0-9][0-9]*\)$/\1/p' "$PROJECT_ROOT/tracker.py")"
 if [[ -z "$RUNTIME_VERSION" ]]; then

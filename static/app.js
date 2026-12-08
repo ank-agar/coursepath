@@ -13,7 +13,15 @@ const state = {
   webHandoff: null,
   checkpointPreview: null,
   offline: false,
+  bridge: null,
+  activeTopic: null,
+  preferredProvider: "chatgpt",
+  showArchivedChats: false,
+  pendingUnlinkId: null,
+  pairingCode: null,
 };
+
+const BridgeUI = window.CoursepathBridgeUI;
 
 const el = (id) => document.getElementById(id);
 const mainViewport = el("mainContent");
@@ -463,7 +471,7 @@ function renderCourse(course) {
     <div class="section-heading"><h2>Course map</h2>${statusLegend()}</div>
     <div class="section-list">${course.sections.map((section) => `
       <div class="section-row">
-        <div class="section-title"><span class="status-block ${section.status}"></span><div><strong>${escapeHtml(section.title)}</strong><small>PDF pages ${section.start_page}–${section.end_page}</small></div></div>
+        <div class="section-title"><span class="status-block ${section.status}"></span><div><strong>${escapeHtml(section.title)}</strong><small>PDF pages ${section.start_page}–${section.end_page}${savedChatLabel(BridgeUI.savedChatCountForSection(bridgeConversations(), course.id, section.id, state.data.courses))}</small></div></div>
         <select class="section-status" data-section="${section.id}" aria-label="Status for ${escapeHtml(section.title)}">
           ${["unstarted", "studying", "covered", "mastered"].map((status) => `<option value="${status}" ${section.status === status ? "selected" : ""}>${statusLabel(status)}</option>`).join("")}
         </select>
@@ -491,7 +499,7 @@ function renderPaper(paper) {
     ${paper.status !== "ready" ? `<div class="empty-state"><h2>The analysis handoff is ready</h2><p>Run one fresh Codex chat to identify the minimal prerequisite path across your course readers.</p><button class="button primary" id="paperHandoff">Show handoff</button></div>` : `
       <div class="paper-summary">${escapeHtml(paper.paper_summary || "Prerequisite map completed.")}</div>
       ${recommendations.length ? paperStudyPath(recommendations) : `<div class="empty-state"><h2>No course sections were recommended</h2><p>This paper may rely mainly on material outside the courses you imported.</p></div>`}
-      ${(paper.uncovered_prerequisites || []).length ? `<section class="uncovered-study-section"><div class="section-heading"><div><h2>Not covered by your courses</h2><p>Learn these directly in a standalone teaching chat.</p></div></div><div class="uncovered-study-grid">${paper.uncovered_prerequisites.map((item, index) => `<article class="uncovered-study-card"><h3>${escapeHtml(item.concept)}</h3><p>${escapeHtml(item.reason)}</p><button class="button ghost small" type="button" data-study-topic="${index}">Start study session</button></article>`).join("")}</div></section>` : ""}
+      ${(paper.uncovered_prerequisites || []).length ? `<section class="uncovered-study-section"><div class="section-heading"><div><h2>Not covered by your courses</h2><p>Learn these directly in a standalone teaching chat.</p></div></div><div class="uncovered-study-grid">${paper.uncovered_prerequisites.map((item, index) => `<article class="uncovered-study-card"><h3>${escapeHtml(item.concept)}</h3><p>${escapeHtml(item.reason)}</p>${savedChatLabel(BridgeUI.savedChatCountForTopic(bridgeConversations(), BridgeUI.conceptTopic(paper.id, item.concept), state.data.courses), "saved-chat-count")}<button class="button ghost small" type="button" data-study-topic="${index}">Start study session</button></article>`).join("")}</div></section>` : ""}
     `}
   `;
   el("paperHandoff")?.addEventListener("click", () => showHandoff(
@@ -524,7 +532,13 @@ function renderPaper(paper) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ paper_id: paper.id, concept: topic.concept, reason: topic.reason }),
       });
-      showHandoff(result.prompt, "Topic study chat ready", { title: `${topic.concept} study`, paper_id: paper.id });
+      showHandoff(result.prompt, "Topic study chat ready", { title: `${topic.concept} study`, paper_id: paper.id }, {
+        topic: BridgeUI.conceptTopic(paper.id, topic.concept),
+        title: `${topic.concept} study`,
+        reason: topic.reason || "",
+      });
+      button.disabled = false;
+      button.textContent = "Start study session";
     } catch (error) {
       toast(error.message);
       button.disabled = false;
@@ -1302,7 +1316,13 @@ async function loadState(silent = false) {
       el("appStatus").textContent = state.offline ? "Coursepath reconnected." : "";
       if (state.offline) toast("Coursepath reconnected");
       state.offline = false;
-      if (changed || !silent) render();
+      if (changed || !silent) {
+        render();
+        if (handoffDialog.open && state.activeTopic) {
+          renderBrowserChatChoices();
+          renderTopicProgress();
+        }
+      }
       return data;
     } catch (error) {
       el("syncLabel").textContent = "Reconnecting…";
@@ -1338,6 +1358,12 @@ async function prepareStudy(courseId, pages, sectionIds = [], studyContext = nul
       excerpt_page_count: result.excerpt_page_count,
       excerpt_page_label: result.excerpt_page_label,
       excerpt_error: result.excerpt_error,
+    }, {
+      topic: BridgeUI.sectionsTopic(courseId, result.sections.map((section) => section.id), state.data.courses),
+      title: studyChatTitle(course, result.sections),
+      // Paper flowchart launches keep why the section was assigned; ordinary
+      // section launches have no study context and send none.
+      studyContext: BridgeUI.bridgeStudyContext(studyContext),
     });
     await loadState(true);
   } catch (error) { toast(error.message); }
@@ -1366,8 +1392,18 @@ function studyChatTitle(course, sections = []) {
   return `${code} study`;
 }
 
-function showHandoff(prompt, title = "Ready for Codex", metadata = {}) {
+function showHandoff(prompt, title = "Ready for Codex", metadata = {}, studyTopic = null) {
   state.activeHandoff = { prompt, basePrompt: prompt, title: metadata.title || title, ...metadata };
+  state.activeTopic = studyTopic?.topic ? studyTopic : null;
+  state.showArchivedChats = false;
+  state.pendingUnlinkId = null;
+  el("handoffSubtitle").textContent = state.activeTopic
+    ? "Start a fresh real chat, continue a saved one, or study in a contained Coursepath chat."
+    : "Choose how you want this lesson taught, then start it.";
+  el("threadPurpose").value = "";
+  el("attachChatUrl").value = "";
+  el("attachChatDetails").open = false;
+  el("browserChatStatus").textContent = "";
   state.launchTeachingStyle ||= styleFromPreset("my-learning-style");
   el("handoffTitle").textContent = title;
   el("handoffPrompt").value = prompt;
@@ -1385,8 +1421,11 @@ function showHandoff(prompt, title = "Ready for Codex", metadata = {}) {
   setStyleEditor("launch", state.launchTeachingStyle);
   el("launchPromptPreview").value = [prompt.trim(), teachingPrompt(state.launchTeachingStyle)].filter(Boolean).join("\n\n");
   updateProviderButtons();
+  renderBrowserChatChoices();
+  renderTopicProgress();
   handoffDialog.showModal();
   loadProviders();
+  if (state.activeTopic) loadBridgeStatus();
 }
 
 function updateProviderButtons() {
@@ -1425,6 +1464,446 @@ function renderAccounts() {
       setTimeout(loadProviders, 2500);
     } catch (error) { toast(error.message); button.disabled = false; }
   }));
+}
+
+// ---------------------------------------------------------------------------
+// Browser extension (Coursepath Bridge): pairing, fresh real chats, and the
+// many saved provider conversations a topic can have. Linking chats never
+// changes progress; Covered and Mastered stay explicit learner actions.
+// ---------------------------------------------------------------------------
+
+const JSON_HEADERS = { "Content-Type": "application/json" };
+let pairingCountdownTimer = null;
+let pairingPollTimer = null;
+let revokeConfirmTimer = null;
+
+function bridgeConversations() {
+  return Array.isArray(state.data?.bridge_conversations) ? state.data.bridge_conversations : [];
+}
+
+function savedChatLabel(count, className = "") {
+  if (!count) return "";
+  const text = `${count} saved chat${count === 1 ? "" : "s"}`;
+  return className ? `<span class="${className}">${text}</span>` : ` · ${text}`;
+}
+
+function readPreferredProvider() {
+  try { return BridgeUI.normalizeProvider(localStorage.getItem(BridgeUI.PREFERRED_PROVIDER_KEY)); }
+  catch { return "chatgpt"; }
+}
+
+function savePreferredProvider(provider) {
+  state.preferredProvider = BridgeUI.normalizeProvider(provider);
+  try { localStorage.setItem(BridgeUI.PREFERRED_PROVIDER_KEY, state.preferredProvider); }
+  catch { /* The preference is a convenience only. */ }
+  document.querySelectorAll("[data-preferred-provider]").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.preferredProvider === state.preferredProvider));
+  });
+}
+
+async function loadBridgeStatus() {
+  try {
+    state.bridge = { ...(await request("/api/bridge/pairing")), available: true };
+  } catch (error) {
+    state.bridge = { available: false, paired: false, error: error.message };
+  }
+  renderBridgeSettings();
+  if (handoffDialog.open) renderBrowserChatChoices();
+  return state.bridge;
+}
+
+function renderBridgeSettings() {
+  const summary = BridgeUI.pairingSummary(state.bridge);
+  const label = el("bridgeStatusLabel");
+  const code = state.pairingCode && state.pairingCode.expiresAt > Date.now() ? state.pairingCode : null;
+  label.textContent = code && !state.bridge?.paired ? "Waiting for the extension" : summary.label;
+  label.classList.toggle("connected", summary.tone === "connected");
+  el("bridgeStatusDetail").textContent = summary.detail;
+  el("bridgePrivacy").textContent = `Privacy: ${BridgeUI.COPY.privacy}`;
+  const canReveal = Boolean(window.webkit?.messageHandlers?.revealBridgeExtension);
+  el("revealBridgeExtension").hidden = !canReveal;
+  el("bridgeInstallNote").textContent = canReveal ? BridgeUI.COPY.installApp : BridgeUI.COPY.installDev;
+  const available = state.bridge?.available !== false;
+  el("createPairingCode").disabled = !available;
+  el("createPairingCode").textContent = code ? "Create a new code" : state.bridge?.paired ? "Pair a different extension" : "Create pairing code";
+  el("revokeBridge").hidden = !state.bridge?.paired;
+  el("pairingCodeBox").hidden = !code;
+  if (code) {
+    el("pairingCode").textContent = code.code;
+    const remaining = Math.max(0, Math.round((code.expiresAt - Date.now()) / 1000));
+    el("pairingCodeExpiry").textContent = `Enter it on the extension's options page. Expires in ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}.`;
+  }
+  savePreferredProvider(state.preferredProvider);
+}
+
+function stopPairingTimers() {
+  clearInterval(pairingCountdownTimer);
+  clearInterval(pairingPollTimer);
+  pairingCountdownTimer = null;
+  pairingPollTimer = null;
+}
+
+function startPairingTimers() {
+  stopPairingTimers();
+  if (!state.pairingCode) return;
+  pairingCountdownTimer = setInterval(() => {
+    if (state.pairingCode && state.pairingCode.expiresAt <= Date.now()) {
+      state.pairingCode = null;
+      stopPairingTimers();
+      el("bridgeSettingsStatus").textContent = "The pairing code expired. Create a new one when you are ready.";
+    }
+    renderBridgeSettings();
+  }, 1000);
+  pairingPollTimer = setInterval(async () => {
+    const pairedBefore = state.pairingCode?.pairedBefore ?? null;
+    await loadBridgeStatus();
+    if (state.bridge?.paired && state.bridge.paired_at !== pairedBefore) {
+      state.pairingCode = null;
+      stopPairingTimers();
+      el("bridgeSettingsStatus").textContent = "Browser extension paired. Fresh chats can now be prepared from any study session.";
+      renderBridgeSettings();
+      toast("Browser extension paired");
+    } else if (state.bridge?.available && !state.bridge.code_pending && state.pairingCode) {
+      state.pairingCode = null;
+      stopPairingTimers();
+      el("bridgeSettingsStatus").textContent = "That pairing code is no longer valid. Create a new one.";
+      renderBridgeSettings();
+    }
+  }, 2000);
+}
+
+async function createPairingCode() {
+  el("createPairingCode").disabled = true;
+  el("bridgeSettingsStatus").textContent = "";
+  try {
+    const result = await request("/api/bridge/pairing/code", { method: "POST", headers: JSON_HEADERS, body: "{}" });
+    state.pairingCode = {
+      code: result.code,
+      expiresAt: Date.now() + Number(result.expires_in || 300) * 1000,
+      pairedBefore: state.bridge?.paired_at ?? null,
+    };
+    renderBridgeSettings();
+    startPairingTimers();
+  } catch (error) {
+    el("bridgeSettingsStatus").textContent = error.message;
+  } finally {
+    el("createPairingCode").disabled = state.bridge?.available === false;
+  }
+}
+
+async function cancelPairingCode() {
+  try {
+    await request("/api/bridge/pairing/code/revoke", { method: "POST", headers: JSON_HEADERS, body: "{}" });
+    state.pairingCode = null;
+    stopPairingTimers();
+    el("bridgeSettingsStatus").textContent = "Pairing code canceled.";
+    await loadBridgeStatus();
+  } catch (error) { el("bridgeSettingsStatus").textContent = error.message; }
+}
+
+async function revokeBridgePairing() {
+  const button = el("revokeBridge");
+  if (button.dataset.confirming !== "true") {
+    button.dataset.confirming = "true";
+    button.textContent = "Confirm revoke";
+    el("bridgeSettingsStatus").textContent = "Revoking stops the extension immediately. Your saved chat links stay in Coursepath.";
+    clearTimeout(revokeConfirmTimer);
+    revokeConfirmTimer = setTimeout(() => {
+      button.dataset.confirming = "false";
+      button.textContent = "Revoke pairing";
+    }, 5000);
+    return;
+  }
+  clearTimeout(revokeConfirmTimer);
+  button.dataset.confirming = "false";
+  button.textContent = "Revoke pairing";
+  try {
+    await request("/api/bridge/pairing/revoke", { method: "POST", headers: JSON_HEADERS, body: "{}" });
+    state.pairingCode = null;
+    stopPairingTimers();
+    el("bridgeSettingsStatus").textContent = "Pairing revoked. Saved chat links were kept.";
+    await loadBridgeStatus();
+    toast("Browser extension pairing revoked");
+  } catch (error) { el("bridgeSettingsStatus").textContent = error.message; }
+}
+
+function renderBrowserChatChoices() {
+  const group = el("browserChatGroup");
+  const active = state.activeTopic;
+  group.hidden = !active;
+  if (!active) return;
+  const paired = Boolean(state.bridge?.paired);
+  const unavailable = state.bridge?.available === false;
+  const preferred = state.preferredProvider;
+  const conversations = BridgeUI.numberConversations(
+    BridgeUI.conversationsForTopic(bridgeConversations(), active.topic, state.data?.courses || []),
+  );
+  const latest = BridgeUI.latestActiveConversation(conversations);
+  const pill = el("bridgeChoiceStatus");
+  pill.textContent = paired ? "Recommended" : unavailable ? "Extension unavailable" : state.bridge ? "Extension not paired" : "Checking extension…";
+  pill.classList.toggle("ready", paired);
+  const pairedNote = active.topic.kind === "concept" ? BridgeUI.COPY.pairedConceptNote : BridgeUI.COPY.pairedNote;
+  el("browserChatNote").textContent = paired ? pairedNote : unavailable ? BridgeUI.COPY.unavailableNote : BridgeUI.COPY.unpairedNote;
+  el("openBridgeSetup").hidden = paired || !state.bridge;
+  el("contextGuidance").textContent = BridgeUI.COPY.contextGuidance;
+  el("attachChatHelp").textContent = BridgeUI.COPY.attachHelp;
+  const freshButtons = [preferred, BridgeUI.otherProvider(preferred)].map((provider) => {
+    const label = BridgeUI.providerLabel(provider);
+    const title = paired ? `Open a new ${label} chat prepared by Coursepath Bridge` : "Pair the browser extension in Accounts first";
+    return `<button class="button provider-button${provider === preferred ? " primary" : ""}" type="button" data-fresh-provider="${provider}" title="${escapeHtml(title)}" ${paired ? "" : "disabled"}>Start fresh in ${label}</button>`;
+  });
+  const continueButton = latest
+    ? `<button class="button provider-button continue-chat-button" type="button" data-open-conversation="${escapeHtml(latest.id)}" title="${escapeHtml(latest.url)}">Continue existing chat: Thread ${latest.number} in ${BridgeUI.providerLabel(latest.provider)}</button>`
+    : "";
+  el("freshChatActions").innerHTML = freshButtons.join("") + continueButton;
+  el("freshChatActions").querySelectorAll("[data-fresh-provider]").forEach((button) => {
+    button.addEventListener("click", () => startFreshBrowserChat(button.dataset.freshProvider));
+  });
+  el("freshChatActions").querySelectorAll("[data-open-conversation]").forEach((button) => {
+    button.addEventListener("click", () => openSavedConversation(button.dataset.openConversation));
+  });
+  renderSavedChats(conversations);
+}
+
+function savedChatRow(item) {
+  const provider = BridgeUI.providerLabel(item.provider);
+  const confirming = state.pendingUnlinkId === item.id;
+  const source = item.source === "auto" ? "Started from Coursepath" : "Attached by link";
+  return `<li class="saved-chat-row${item.archived ? " archived" : ""}">
+    <span class="saved-chat-number" aria-hidden="true">${item.number}</span>
+    <div class="saved-chat-body">
+      <strong>Thread ${item.number} · ${escapeHtml(provider)}</strong>
+      <span class="saved-chat-title">${escapeHtml(item.title || "Untitled chat")}</span>
+      ${item.purpose ? `<span class="saved-chat-purpose">${escapeHtml(item.purpose)}</span>` : ""}
+      <small>Created ${escapeHtml(BridgeUI.formatDate(item.created_at))} · Last opened ${escapeHtml(BridgeUI.formatWhen(item.last_opened_at || item.created_at))} · ${source}${item.archived ? " · Archived" : ""}</small>
+    </div>
+    <div class="saved-chat-actions">
+      <button class="button small" type="button" data-open-conversation="${escapeHtml(item.id)}" aria-label="Open Thread ${item.number} in ${escapeHtml(provider)}">Open</button>
+      <button class="button small ghost" type="button" data-archive-conversation="${escapeHtml(item.id)}" data-archive-value="${item.archived ? "false" : "true"}">${item.archived ? "Unarchive" : "Archive"}</button>
+      <button class="button small ${confirming ? "danger" : "ghost"}" type="button" data-unlink-conversation="${escapeHtml(item.id)}" title="${escapeHtml(BridgeUI.COPY.unlinkHelp)}">${confirming ? "Confirm unlink" : "Unlink wrong chat"}</button>
+    </div>
+  </li>`;
+}
+
+function renderSavedChats(numbered = null) {
+  const container = el("savedChatList");
+  if (!state.activeTopic) { container.innerHTML = ""; return; }
+  const conversations = numbered || BridgeUI.numberConversations(
+    BridgeUI.conversationsForTopic(bridgeConversations(), state.activeTopic.topic, state.data?.courses || []),
+  );
+  const active = conversations.filter((item) => !item.archived);
+  const archived = conversations.filter((item) => item.archived);
+  const visible = state.showArchivedChats ? conversations : active;
+  const counts = [`${active.length} active`, archived.length ? `${archived.length} archived` : ""].filter(Boolean).join(" · ");
+  const empty = archived.length && !active.length
+    ? "Every saved chat for this topic is archived."
+    : "No real chats are saved for this topic yet. Start a fresh one, or attach a link below.";
+  container.innerHTML = `
+    <div class="saved-chat-heading"><strong>Saved chats for this topic</strong><span>${conversations.length ? counts : ""}</span></div>
+    ${visible.length ? `<ol class="saved-chat-rows">${visible.map(savedChatRow).join("")}</ol>` : `<p class="saved-chat-empty">${empty}</p>`}
+    ${conversations.length ? `<p class="saved-chat-note">${escapeHtml(BridgeUI.COPY.multiThread)}</p>` : ""}
+    ${archived.length ? `<button class="text-button" type="button" id="toggleArchivedChats">${state.showArchivedChats ? "Hide archived chats" : `Show archived chats (${archived.length})`}</button>` : ""}
+  `;
+  container.querySelectorAll("[data-open-conversation]").forEach((button) => {
+    button.addEventListener("click", () => openSavedConversation(button.dataset.openConversation));
+  });
+  container.querySelectorAll("[data-archive-conversation]").forEach((button) => {
+    button.addEventListener("click", () => archiveSavedConversation(button.dataset.archiveConversation, button.dataset.archiveValue === "true"));
+  });
+  container.querySelectorAll("[data-unlink-conversation]").forEach((button) => {
+    button.addEventListener("click", () => unlinkSavedConversation(button.dataset.unlinkConversation));
+  });
+  el("toggleArchivedChats")?.addEventListener("click", () => {
+    state.showArchivedChats = !state.showArchivedChats;
+    renderSavedChats();
+  });
+}
+
+function setBrowserChatStatus(message) {
+  el("browserChatStatus").textContent = message;
+}
+
+async function refreshAfterBridgeChange() {
+  state.pendingUnlinkId = null;
+  await loadState();
+  if (handoffDialog.open) {
+    renderBrowserChatChoices();
+    renderTopicProgress();
+  }
+}
+
+async function startFreshBrowserChat(provider) {
+  const active = state.activeTopic;
+  if (!active) return;
+  if (!state.bridge?.paired) {
+    setBrowserChatStatus(BridgeUI.COPY.unpairedNote);
+    return;
+  }
+  savePreferredProvider(provider);
+  state.launchTeachingStyle = collectStyleEditor("launch");
+  const buttons = [...el("freshChatActions").querySelectorAll("button")];
+  buttons.forEach((button) => { button.disabled = true; });
+  setBrowserChatStatus(`Preparing a fresh ${BridgeUI.providerLabel(provider)} chat…`);
+  try {
+    const payload = BridgeUI.launchPayload({
+      provider,
+      topic: active.topic,
+      title: active.title,
+      purpose: el("threadPurpose").value,
+      teachingStyle: state.launchTeachingStyle,
+      includeReview: true,
+      reason: active.reason,
+      studyContext: active.studyContext,
+    });
+    const result = await request("/api/bridge/launches", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(payload) });
+    openExternalUrl(BridgeUI.newChatUrl(provider));
+    el("threadPurpose").value = "";
+    setBrowserChatStatus(BridgeUI.launchSentMessage(provider, Boolean(result.launch?.has_pdf)));
+    toast(`Fresh ${BridgeUI.providerLabel(provider)} chat sent to the extension`);
+  } catch (error) {
+    setBrowserChatStatus(error.message);
+  } finally {
+    renderBrowserChatChoices();
+  }
+}
+
+function findSavedConversation(conversationId) {
+  return bridgeConversations().find((item) => item.id === conversationId) || null;
+}
+
+async function openSavedConversation(conversationId) {
+  const conversation = findSavedConversation(conversationId);
+  if (!conversation) return setBrowserChatStatus("That saved chat is no longer linked.");
+  openExternalUrl(conversation.url);
+  setBrowserChatStatus(`Opened ${BridgeUI.providerLabel(conversation.provider)} in your browser.`);
+  try {
+    await request(`/api/bridge/conversations/${encodeURIComponent(conversationId)}`, {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ opened: true }),
+    });
+    await refreshAfterBridgeChange();
+  } catch (error) { setBrowserChatStatus(error.message); }
+}
+
+async function archiveSavedConversation(conversationId, archived) {
+  try {
+    await request(`/api/bridge/conversations/${encodeURIComponent(conversationId)}`, {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ archived }),
+    });
+    setBrowserChatStatus(archived ? "Chat archived. It stays linked and can be unarchived." : "Chat unarchived.");
+    await refreshAfterBridgeChange();
+  } catch (error) { setBrowserChatStatus(error.message); }
+}
+
+async function unlinkSavedConversation(conversationId) {
+  if (state.pendingUnlinkId !== conversationId) {
+    state.pendingUnlinkId = conversationId;
+    setBrowserChatStatus(BridgeUI.COPY.unlinkHelp);
+    renderSavedChats();
+    return;
+  }
+  state.pendingUnlinkId = null;
+  try {
+    await request(`/api/bridge/conversations/${encodeURIComponent(conversationId)}/unlink`, {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: "{}",
+    });
+    setBrowserChatStatus("Chat unlinked from this topic. It is still in your provider history.");
+    await refreshAfterBridgeChange();
+  } catch (error) { setBrowserChatStatus(error.message); }
+}
+
+async function attachConversationLink() {
+  const active = state.activeTopic;
+  if (!active) return;
+  const button = el("attachChatButton");
+  button.disabled = true;
+  try {
+    const payload = BridgeUI.conversationPayload({
+      topic: active.topic,
+      url: el("attachChatUrl").value,
+      purpose: el("threadPurpose").value,
+    });
+    const result = await request("/api/bridge/conversations", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(payload) });
+    const label = BridgeUI.providerLabel(result.conversation?.provider);
+    if (result.conversation?.provider) savePreferredProvider(result.conversation.provider);
+    el("attachChatUrl").value = "";
+    el("threadPurpose").value = "";
+    setBrowserChatStatus(result.created
+      ? `Attached as a new ${label} thread for this topic.`
+      : `That ${label} chat was already attached to this topic. It is marked as opened now.`);
+    await refreshAfterBridgeChange();
+  } catch (error) {
+    setBrowserChatStatus(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function topicSections(topic) {
+  if (topic?.kind !== "sections") return { course: null, sections: [] };
+  const course = state.data?.courses.find((item) => item.id === topic.course_id) || null;
+  const wanted = new Set(topic.section_ids || []);
+  return { course, sections: course ? course.sections.filter((section) => wanted.has(section.id)) : [] };
+}
+
+function renderTopicProgress() {
+  const box = el("handoffProgress");
+  const topic = state.activeTopic?.topic;
+  box.hidden = !topic;
+  if (!topic) { box.innerHTML = ""; return; }
+  if (topic.kind !== "sections") {
+    box.innerHTML = `<div class="study-choice-heading"><h3 id="handoffProgressTitle">Progress</h3></div><p class="study-choice-note">${escapeHtml(BridgeUI.COPY.conceptProgress)}</p>`;
+    return;
+  }
+  const { sections } = topicSections(topic);
+  const needsCovered = sections.filter((section) => section.status === "unstarted" || section.status === "studying");
+  const needsMastered = sections.filter((section) => section.status !== "mastered");
+  const confirmed = el("masteryConfirm")?.checked && needsMastered.length > 0;
+  box.innerHTML = `
+    <div class="study-choice-heading"><h3 id="handoffProgressTitle">Progress</h3></div>
+    <ul class="topic-progress-list">${sections.map((section) => `<li><span class="status-block ${section.status}" aria-hidden="true"></span><span>${escapeHtml(section.title)}</span><b class="path-status ${section.status}">${escapeHtml(statusLabel(section.status))}</b></li>`).join("")}</ul>
+    <p class="study-choice-note">${escapeHtml(BridgeUI.COPY.masteryRule)} Covered appears as Done in your course map.</p>
+    <label class="mastery-confirm"><input type="checkbox" id="masteryConfirm" ${confirmed ? "checked" : ""} ${needsMastered.length ? "" : "disabled"} /> I answered substantive retrieval or application questions on this material correctly.</label>
+    <div class="progress-actions">
+      <button class="button small" type="button" id="markTopicCovered" ${needsCovered.length ? "" : "disabled"}>Mark covered</button>
+      <button class="button small" type="button" id="markTopicMastered" ${confirmed ? "" : "disabled"}>Mark mastered</button>
+    </div>
+  `;
+  el("masteryConfirm").addEventListener("change", (event) => {
+    el("markTopicMastered").disabled = !event.target.checked || !needsMastered.length;
+  });
+  el("markTopicCovered").addEventListener("click", () => setTopicStatus("covered"));
+  el("markTopicMastered").addEventListener("click", () => {
+    if (!el("masteryConfirm").checked) return;
+    setTopicStatus("mastered");
+  });
+}
+
+async function setTopicStatus(status) {
+  const topic = state.activeTopic?.topic;
+  const { course, sections } = topicSections(topic);
+  if (!course) return;
+  // Never downgrade from this dialog: Covered skips mastered sections.
+  const targets = status === "covered"
+    ? sections.filter((section) => section.status === "unstarted" || section.status === "studying")
+    : sections.filter((section) => section.status !== "mastered");
+  if (!targets.length) return;
+  try {
+    for (const section of targets) {
+      await request(`/api/courses/${encodeURIComponent(course.id)}/sections/${encodeURIComponent(section.id)}`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ status }),
+      });
+    }
+    await refreshAfterBridgeChange();
+    toast(status === "mastered" ? "Marked mastered" : "Marked covered");
+  } catch (error) { toast(error.message); }
 }
 
 async function startProviderChat(provider) {
@@ -1594,7 +2073,39 @@ function openImportDialog(dialog, form, status) {
 
 el("importCourseButton").addEventListener("click", () => openImportDialog(courseDialog, el("courseForm"), el("courseFormStatus")));
 el("importPaperButton").addEventListener("click", () => openImportDialog(paperDialog, el("paperForm"), el("paperFormStatus")));
-el("accountsButton").addEventListener("click", async () => { await loadProviders(); accountsDialog.showModal(); });
+async function openAccounts() {
+  el("bridgeSettingsStatus").textContent = "";
+  renderBridgeSettings();
+  accountsDialog.showModal();
+  await Promise.all([loadProviders(), loadBridgeStatus()]);
+  if (state.pairingCode && state.pairingCode.expiresAt > Date.now()) startPairingTimers();
+}
+el("accountsButton").addEventListener("click", openAccounts);
+accountsDialog.addEventListener("close", () => {
+  stopPairingTimers();
+  if (handoffDialog.open) loadBridgeStatus();
+});
+el("createPairingCode").addEventListener("click", createPairingCode);
+el("cancelPairingCode").addEventListener("click", cancelPairingCode);
+el("revokeBridge").addEventListener("click", revokeBridgePairing);
+el("copyPairingCode").addEventListener("click", async () => {
+  if (!state.pairingCode) return;
+  try {
+    await navigator.clipboard.writeText(state.pairingCode.code);
+    toast("Pairing code copied");
+  } catch { toast("Could not copy the code. Type it into the extension instead."); }
+});
+document.querySelectorAll("[data-preferred-provider]").forEach((button) => button.addEventListener("click", () => {
+  savePreferredProvider(button.dataset.preferredProvider);
+  if (handoffDialog.open) renderBrowserChatChoices();
+  toast(`${BridgeUI.providerLabel(state.preferredProvider)} is now your preferred chat provider`);
+}));
+el("openBridgeSetup").addEventListener("click", openAccounts);
+el("attachChatButton").addEventListener("click", attachConversationLink);
+el("attachChatUrl").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") { event.preventDefault(); attachConversationLink(); }
+});
+handoffDialog.addEventListener("close", () => { state.pendingUnlinkId = null; });
 async function openStorageSettings() {
   try {
     const storage = await request("/api/storage");
@@ -1696,6 +2207,13 @@ el("revealHandoffPdf").addEventListener("click", () => {
     window.open(state.activeHandoff.excerpt_pdf_url, "_blank");
   }
 });
+el("revealBridgeExtension").addEventListener("click", () => {
+  // The native app copies its bundled, test-free extension to a stable folder
+  // and selects it in Finder, ready for Load unpacked.
+  if (!window.webkit?.messageHandlers?.revealBridgeExtension) return;
+  window.webkit.messageHandlers.revealBridgeExtension.postMessage("reveal");
+  el("bridgeSettingsStatus").textContent = "Showing the Coursepath Bridge folder in Finder. Select it in Load unpacked.";
+});
 el("startChatGPT").addEventListener("click", () => startProviderChat("chatgpt"));
 el("startClaude").addEventListener("click", () => startProviderChat("claude"));
 
@@ -1764,6 +2282,8 @@ el("paperForm").addEventListener("submit", async (event) => {
 initializeSidebarResizer();
 initializeSidebarCollapse();
 initializeLearningPaneZoom();
+state.preferredProvider = readPreferredProvider();
 loadState();
 loadProviders();
+loadBridgeStatus();
 setInterval(() => loadState(true), 2000);

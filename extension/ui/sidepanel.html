@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Coursepath</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="panel">
+  <header class="bar">
+    <span class="brand">Coursepath</span>
+    <span id="connection" class="pill">Checking…</span>
+    <button id="refresh" class="icon-button" type="button" title="Refresh" aria-label="Refresh">&#8635;</button>
+    <button id="open-options" class="icon-button" type="button" title="Pairing and settings" aria-label="Pairing and settings">&#9881;</button>
+  </header>
+  <div id="notice" class="notice" role="status" hidden></div>
+  <main>
+    <section id="setup" class="card" hidden></section>
+    <section id="current-tab" class="card" hidden></section>
+    <section id="launch-area" aria-label="Active launches"></section>
+    <section id="browse" hidden>
+      <p class="section-title">Topics</p>
+      <div class="search-row">
+        <input id="search" type="search" placeholder="Search topics and saved chats" autocomplete="off" aria-label="Search topics and saved chats">
+        <select id="filter" aria-label="Filter topics">
+          <option value="all">All</option>
+          <option value="linked">With chats</option>
+          <option value="sections">Sections</option>
+          <option value="concept">Concepts</option>
+          <option value="thread">App chats</option>
+        </select>
+      </div>
+      <div class="provider-row">
+        <span>Start new chats in</span>
+        <span class="segmented" role="radiogroup" aria-label="Provider for new chats">
+          <button type="button" role="radio" data-provider="chatgpt" aria-checked="false">ChatGPT</button>
+          <button type="button" role="radio" data-provider="claude" aria-checked="false">Claude</button>
+        </span>
+      </div>
+      <div id="concept-start" hidden></div>
+      <ul id="topics" class="topic-list"></ul>
+    </section>
+  </main>
+  <div id="popup-footer" class="footer" hidden>
+    <button id="open-tab" class="button link" type="button">Open the full panel in a tab</button>
+  </div>
+  <div id="copy-fallback" class="card copy-sheet" hidden>
+    <strong>Copy the prompt</strong>
+    <span class="small muted">Clipboard access was blocked. The prompt is selected below; press &#8984;C.</span>
+    <textarea id="copy-text" readonly></textarea>
+    <div class="actions"><button id="copy-close" class="button" type="button">Close</button></div>
+  </div>
+  <script src="../lib/urls.js"></script>
+  <script src="../lib/protocol.js"></script>
+  <script src="../lib/bytes.js"></script>
+  <script src="../lib/topics.js"></script>
+  <script src="common.js"></script>
+  <script src="panel.js"></script>
+</body>
+</html>

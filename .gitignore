@@ -32,3 +32,6 @@ outputs/
 build/
 dist/
 .build/
+
+# Browser automation scratch output
+.playwright-mcp/

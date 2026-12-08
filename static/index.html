@@ -101,7 +101,7 @@
     <dialog id="handoffDialog">
       <div class="dialog-card handoff-card">
         <div class="dialog-heading">
-          <div><h2 id="handoffTitle">Study chat ready</h2><p>Choose how you want this lesson taught, then start it.</p></div>
+          <div><h2 id="handoffTitle">Study chat ready</h2><p id="handoffSubtitle">Choose how you want this lesson taught, then start it.</p></div>
           <button class="icon-button" id="closeHandoff" aria-label="Close">×</button>
         </div>
         <section class="teaching-style-card">
@@ -110,21 +110,53 @@
             <select id="launchStylePreset" aria-label="Teaching style preset"></select>
           </div>
           <div class="style-chips" id="launchStyleChips"></div>
-          <p class="style-note">These buttons edit the prompt below. You can type in it too.</p>
+          <p class="style-note">These buttons edit the prompt below and the prompt a fresh browser chat receives.</p>
         </section>
-        <label class="prompt-preview-label" for="launchPromptPreview">Prompt that will be sent</label>
-        <textarea class="prompt-preview" id="launchPromptPreview" rows="13" spellcheck="true"></textarea>
-        <textarea id="handoffPrompt" hidden readonly></textarea>
-        <div class="provider-actions">
-          <button class="button provider-button" id="startChatGPT"><span class="provider-mark">◎</span>Start locally with Codex</button>
-          <button class="button provider-button" id="startClaude"><span class="provider-mark">A</span>Start locally with Claude Code</button>
-        </div>
+
+        <section class="study-choice-group browser-chat-group" id="browserChatGroup" aria-labelledby="browserChatTitle" hidden>
+          <div class="study-choice-heading">
+            <h3 id="browserChatTitle">Real ChatGPT or Claude chat</h3>
+            <span class="bridge-pill" id="bridgeChoiceStatus">Recommended</span>
+          </div>
+          <p class="study-choice-note" id="browserChatNote"></p>
+          <div class="fresh-chat-actions" id="freshChatActions"></div>
+          <button class="button ghost small bridge-setup-button" type="button" id="openBridgeSetup" hidden>Set up the browser extension</button>
+          <label class="thread-purpose-label" for="threadPurpose">Purpose for this thread <span class="optional">optional</span></label>
+          <input class="thread-purpose-input" id="threadPurpose" maxlength="200" placeholder="First pass, exam review, worked problems…" />
+          <div class="saved-chat-list" id="savedChatList" aria-live="polite"></div>
+          <details class="attach-chat-link" id="attachChatDetails">
+            <summary>Attach a chat link from your phone or browser</summary>
+            <label class="attach-chat-label" for="attachChatUrl">ChatGPT or Claude conversation link</label>
+            <div class="attach-chat-row">
+              <input id="attachChatUrl" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://chatgpt.com/c/… or https://claude.ai/chat/…" />
+              <button class="button small" type="button" id="attachChatButton">Attach to this topic</button>
+            </div>
+            <p class="form-note" id="attachChatHelp"></p>
+          </details>
+          <p class="form-note context-guidance" id="contextGuidance"></p>
+          <p class="form-status" id="browserChatStatus" role="status"></p>
+        </section>
+
+        <section class="study-choice-group contained-chat-group" aria-labelledby="containedChatTitle">
+          <div class="study-choice-heading"><h3 id="containedChatTitle">Contained chat inside Coursepath</h3></div>
+          <p class="study-choice-note">Runs through your local Codex or Claude Code login. These chats stay in Coursepath and do not appear in your ChatGPT or Claude history.</p>
+          <label class="prompt-preview-label" for="launchPromptPreview">Prompt that will be sent</label>
+          <textarea class="prompt-preview" id="launchPromptPreview" rows="13" spellcheck="true"></textarea>
+          <textarea id="handoffPrompt" hidden readonly></textarea>
+          <div class="provider-actions">
+            <button class="button provider-button" id="startChatGPT"><span class="provider-mark">◎</span>Start locally with Codex</button>
+            <button class="button provider-button" id="startClaude"><span class="provider-mark">A</span>Start locally with Claude Code</button>
+          </div>
+        </section>
         <div class="handoff-attachment" id="handoffAttachment" hidden>
           <span class="handoff-pdf-mark">PDF</span>
           <div><strong id="handoffPdfName"></strong><span id="handoffPdfPages"></span></div>
           <button class="button ghost small" id="revealHandoffPdf" type="button">Show in Finder</button>
         </div>
         <p class="form-note handoff-copy-note" id="handoffCopyNote">For a website or mobile chat: copy the prompt, show the lesson PDF in Finder, then drag the PDF into ChatGPT or Claude and paste the prompt.</p>
+
+        <section class="study-choice-group topic-progress-group" id="handoffProgress" aria-labelledby="handoffProgressTitle" hidden></section>
+
         <div class="dialog-actions"><button class="button ghost" id="closeHandoffSecondary">Done</button><button class="button ghost" id="copyHandoff">Copy prompt</button></div>
       </div>
     </dialog>
@@ -132,11 +164,59 @@
     <dialog id="accountsDialog">
       <div class="dialog-card accounts-card">
         <div class="dialog-heading">
-          <div><h2>Model accounts</h2><p>Coursepath connects to the local Codex and Claude Code apps. No API keys.</p></div>
+          <div><h2>Accounts</h2><p>Connect the local Codex and Claude Code apps and the Coursepath Bridge browser extension. No API keys.</p></div>
           <button class="icon-button" type="button" data-close-dialog="accountsDialog" aria-label="Close">×</button>
         </div>
-        <div class="account-list" id="accountList"></div>
-        <p class="form-note">These local sessions stay in Coursepath and do not appear in your ChatGPT or Claude website history. Usage follows the account connected to each CLI.</p>
+        <section class="accounts-section" aria-labelledby="localAccountsTitle">
+          <h3 id="localAccountsTitle">Contained chats</h3>
+          <div class="account-list" id="accountList"></div>
+          <p class="form-note">These local sessions stay in Coursepath and do not appear in your ChatGPT or Claude website history. Usage follows the account connected to each CLI.</p>
+        </section>
+        <section class="accounts-section bridge-settings" id="bridgeSettings" aria-labelledby="bridgeSettingsTitle">
+          <div class="bridge-settings-heading">
+            <h3 id="bridgeSettingsTitle">Browser extension</h3>
+            <span class="connection-status" id="bridgeStatusLabel">Checking…</span>
+          </div>
+          <p class="bridge-status-detail" id="bridgeStatusDetail"></p>
+          <div class="pairing-code-box" id="pairingCodeBox" hidden>
+            <div>
+              <span>One-time pairing code</span>
+              <strong id="pairingCode" aria-live="polite"></strong>
+              <small id="pairingCodeExpiry"></small>
+            </div>
+            <div class="pairing-code-actions">
+              <button class="button small" type="button" id="copyPairingCode">Copy code</button>
+              <button class="button small ghost" type="button" id="cancelPairingCode">Cancel code</button>
+            </div>
+          </div>
+          <div class="bridge-actions">
+            <button class="button small primary" type="button" id="createPairingCode">Create pairing code</button>
+            <button class="button small danger" type="button" id="revokeBridge" hidden>Revoke pairing</button>
+          </div>
+          <div class="preferred-provider">
+            <span id="preferredProviderLabel">Preferred chat provider</span>
+            <div class="web-handoff-choice" role="group" aria-labelledby="preferredProviderLabel">
+              <button class="web-provider-choice" type="button" data-preferred-provider="chatgpt" aria-pressed="true">ChatGPT</button>
+              <button class="web-provider-choice" type="button" data-preferred-provider="claude" aria-pressed="false">Claude</button>
+            </div>
+          </div>
+          <details class="bridge-install">
+            <summary>How to load the extension</summary>
+            <p class="form-note" id="bridgeInstallNote"></p>
+            <div class="bridge-actions">
+              <button class="button small" type="button" id="revealBridgeExtension" hidden>Reveal extension folder</button>
+            </div>
+            <ol>
+              <li>In Chrome or Brave, open <code>chrome://extensions</code> (or <code>brave://extensions</code>).</li>
+              <li>Turn on <strong>Developer mode</strong>.</li>
+              <li>Choose <strong>Load unpacked</strong> and select the <strong>Coursepath Bridge</strong> folder that <strong>Reveal extension folder</strong> shows in Finder.</li>
+              <li>The extension's options page opens. Create a pairing code here and enter it there. Codes work once and expire after 5 minutes.</li>
+            </ol>
+            <p class="form-note">The Mac app keeps this folder in Coursepath's Application Support folder and refreshes it when the app updates, so leave it there. After an app update, choose the reload icon on the extension's card in <code>chrome://extensions</code>.</p>
+          </details>
+          <p class="form-note bridge-privacy" id="bridgePrivacy"></p>
+          <p class="form-status" id="bridgeSettingsStatus" role="status"></p>
+        </section>
         <div class="dialog-actions"><button class="button ghost" type="button" data-close-dialog="accountsDialog">Done</button></div>
       </div>
     </dialog>
@@ -209,6 +289,7 @@
     <script src="/static/vendor/katex/katex.min.js"></script>
     <script src="/static/vendor/katex/contrib/auto-render.min.js"></script>
     <script src="/static/vendor/mermaid.min.js"></script>
+    <script src="/static/bridge-ui.js"></script>
     <script src="/static/app.js"></script>
   </body>
 </html>

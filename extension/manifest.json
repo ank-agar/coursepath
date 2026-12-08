@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "Coursepath Bridge",
+  "short_name": "Coursepath",
+  "version": "0.1.0",
+  "description": "Start and resume ChatGPT and Claude study chats from your local Coursepath app.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0gm8Tr+htvNNcxAbng63mTGyuw5KWCoFgUMxlcgXN87/t/2GPvu7lb2LB8z0QUcyrnxiOTuzBnRz+EeBNNEWOJjTEcTvegOpM28Ry6biu4TegLHWIO6Utc9/joHz6iLywGShmgRk5sRFeX5jdwOTyT5OJ4wlOANt6XZBTAcdYZRpygvygGItq/DJ2MtK17nhM1lZrO/eRiu5UceqH94pQ8VJZzin9PoidtZpJwDEMwFkrrfothxgGeINuK4HiTBhpB2dWPtDF7c5s5qRRFkmQeS0k0a5zQl8T+CaNoZjzwg2LlUPQMiGU7crr8k9E1fHrEnAZ8jrpJLghfgtFKmwHwIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": ["storage", "sidePanel", "alarms", "scripting"],
+  "host_permissions": [
+    "http://127.0.0.1:8765/*",
+    "https://chatgpt.com/*",
+    "https://claude.ai/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Coursepath"
+  },
+  "side_panel": {
+    "default_path": "ui/sidepanel.html"
+  },
+  "options_ui": {
+    "page": "ui/options.html",
+    "open_in_tab": true
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://chatgpt.com/*"],
+      "js": ["lib/urls.js", "lib/bytes.js", "content/dom.js", "content/send-watch.js", "content/chatgpt.js", "content/agent.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": ["https://claude.ai/*"],
+      "js": ["lib/urls.js", "lib/bytes.js", "content/dom.js", "content/send-watch.js", "content/claude.js", "content/agent.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'"
+  }
+}

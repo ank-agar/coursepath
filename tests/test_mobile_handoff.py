@@ -221,6 +221,14 @@ class MobileHandoffTests(unittest.TestCase):
         self.assertFalse(handoff["checkpoint_available"])
         self.assertNotIn("[[COURSEPATH_CHECKPOINT]]", handoff["prompt"])
 
+    def test_runtime_version_matches_app_bundle_version(self):
+        import plistlib
+        plist_path = Path(__file__).resolve().parents[1] / "macos" / "Info.plist"
+        with plist_path.open("rb") as handle:
+            bundle_version = plistlib.load(handle)["CFBundleVersion"]
+        # The macOS app restarts a server whose runtime_version differs from its CFBundleVersion.
+        self.assertEqual(str(tracker.RUNTIME_VERSION), bundle_version)
+
     def test_http_health_version_and_cross_site_rejection(self):
         server = tracker.ThreadingHTTPServer(("127.0.0.1", 0), tracker.CoursepathHandler)
         worker = threading.Thread(target=server.serve_forever, daemon=True)

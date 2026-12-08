@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Coursepath Bridge settings</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="options">
+  <main>
+    <h1>Coursepath Bridge</h1>
+    <div id="notice" class="notice" role="status" hidden></div>
+
+    <section class="card" aria-labelledby="pair-heading">
+      <h2 id="pair-heading">Pairing</h2>
+      <p id="pair-status" class="muted">Checking…</p>
+      <ol>
+        <li>Open Coursepath on this Mac so it is running at <code>http://127.0.0.1:8765</code>.</li>
+        <li>In Coursepath, open <strong>Accounts</strong> &rarr; <strong>Browser extension</strong> and choose <strong>Create pairing code</strong>.</li>
+        <li>Enter the 8-character code below within 5 minutes.</li>
+      </ol>
+      <form id="pair-form" class="pair-row" autocomplete="off">
+        <input id="pair-code" type="text" inputmode="text" maxlength="12" placeholder="ABCD-EFGH" aria-label="Pairing code" spellcheck="false">
+        <button id="pair-button" class="button primary" type="submit">Pair</button>
+      </form>
+      <div class="actions">
+        <button id="test-button" class="button" type="button">Test connection</button>
+        <button id="forget-button" class="button danger" type="button">Forget pairing in this browser</button>
+      </div>
+      <p class="small muted">
+        This extension's origin is <code id="origin">…</code>. Coursepath only accepts requests from the extension it paired with.
+        The manifest's public key fixes this ID, so reloading or moving the unpacked folder keeps the pairing.
+        Forgetting removes the token from this browser; to revoke it on the Coursepath side as well, use
+        <strong>Revoke pairing</strong> in Coursepath's Accounts screen.
+      </p>
+    </section>
+
+    <section class="card" aria-labelledby="prefs-heading">
+      <h2 id="prefs-heading">Preferences</h2>
+      <div class="provider-row">
+        <span>Start new chats in</span>
+        <span class="segmented" role="radiogroup" aria-label="Provider for new chats">
+          <button type="button" role="radio" data-provider="chatgpt" aria-checked="false">ChatGPT</button>
+          <button type="button" role="radio" data-provider="claude" aria-checked="false">Claude</button>
+        </span>
+      </div>
+      <label class="check"><input id="auto-start" type="checkbox"> Automatically open chats requested from the Coursepath app (within 3 minutes of the request)</label>
+    </section>
+
+    <section class="card" aria-labelledby="privacy-heading">
+      <h2 id="privacy-heading">What this extension touches</h2>
+      <ul class="small">
+        <li>Talks only to Coursepath at <code>127.0.0.1:8765</code>. No analytics, no remote code, no sync storage.</li>
+        <li>Stores the pairing token in this extension's own IndexedDB, in this browser profile only. Pages on chatgpt.com and claude.ai, and the extension's scripts running there, cannot read it.</li>
+        <li>On chatgpt.com and claude.ai it reads only the page URL, the tab title, the message box, file inputs, and attachment chips, and it notices when you press Send (Enter or the Send button) so it can link the new chat. It never reads your conversation messages or replies.</li>
+        <li>Attaching the lesson PDF hands it to ChatGPT or Claude, which can upload it to their servers right away, before you press Send and even if you never send. Coursepath fills in the prompt but never sends the message itself.</li>
+      </ul>
+    </section>
+  </main>
+  <script src="../lib/urls.js"></script>
+  <script src="../lib/protocol.js"></script>
+  <script src="common.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

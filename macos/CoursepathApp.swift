@@ -20,6 +20,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         configureWindow()
         configureDockIcon()
         connectToCoursepath()
+        // Keep an already-installed extension folder in step with this build.
+        if let installed = installedBridgeExtensionURL(),
+           FileManager.default.fileExists(atPath: installed.path) {
+            _ = try? installBridgeExtension()
+        }
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -120,6 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         configuration.userContentController.add(self, name: "storageLocation")
         configuration.userContentController.add(self, name: "openExternal")
         configuration.userContentController.add(self, name: "revealFile")
+        configuration.userContentController.add(self, name: "revealBridgeExtension")
         webView = WKWebView(frame: frame, configuration: configuration)
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -162,6 +168,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
         if message.name == "revealFile", let rawPath = message.body as? String {
             revealFileInFinder(rawPath)
+            return
+        }
+        if message.name == "revealBridgeExtension" {
+            revealBridgeExtension()
+        }
+    }
+
+    /// Stable location of the unpacked Coursepath Bridge extension. Chrome
+    /// loads unpacked extensions from a path, so this lives outside the app
+    /// bundle (which a rebuild replaces) and keeps the same path across updates.
+    private func installedBridgeExtensionURL() -> URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Coursepath", isDirectory: true)
+            .appendingPathComponent("Coursepath Bridge", isDirectory: true)
+    }
+
+    /// Copy the bundled, test-free extension to its stable folder when it is
+    /// missing or came from a different build. Takes no input from the page.
+    @discardableResult
+    private func installBridgeExtension() throws -> URL {
+        let fileManager = FileManager.default
+        guard let bundled = Bundle.main.resourceURL?.appendingPathComponent("extension", isDirectory: true),
+              fileManager.fileExists(atPath: bundled.appendingPathComponent("manifest.json").path),
+              let destination = installedBridgeExtensionURL() else {
+            throw NSError(domain: "Coursepath", code: 6, userInfo: [NSLocalizedDescriptionKey: "This copy of Coursepath does not include the browser extension. Rebuild it with macos/build_app.sh."])
+        }
+        let stampName = ".coursepath-build"
+        let bundledStamp = try? String(contentsOf: bundled.appendingPathComponent(stampName), encoding: .utf8)
+        let installedStamp = try? String(contentsOf: destination.appendingPathComponent(stampName), encoding: .utf8)
+        if bundledStamp != nil, bundledStamp == installedStamp,
+           fileManager.fileExists(atPath: destination.appendingPathComponent("manifest.json").path) {
+            return destination
+        }
+        try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let staging = destination.deletingLastPathComponent()
+            .appendingPathComponent(".Coursepath Bridge.staging-\(UUID().uuidString)", isDirectory: true)
+        try fileManager.copyItem(at: bundled, to: staging)
+        if fileManager.fileExists(atPath: destination.path) {
+            _ = try fileManager.replaceItemAt(destination, withItemAt: staging)
+        } else {
+            try fileManager.moveItem(at: staging, to: destination)
+        }
+        return destination
+    }
+
+    private func revealBridgeExtension() {
+        do {
+            let folder = try installBridgeExtension()
+            NSWorkspace.shared.activateFileViewerSelecting([folder])
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Coursepath could not show the extension folder"
+            alert.informativeText = error.localizedDescription
+            alert.addButton(withTitle: "OK")
+            alert.beginSheetModal(for: window)
         }
     }
 

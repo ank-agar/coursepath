@@ -4,10 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import hashlib
+import hmac
 import json
 import mimetypes
 import os
 import re
+import secrets
 import signal
 import shutil
 import statistics
@@ -22,7 +26,12 @@ from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - the Coursepath service runs on macOS.
+    fcntl = None  # type: ignore[assignment]
 
 
 ROOT = Path(
@@ -48,6 +57,7 @@ PROCESS_LOCK = threading.RLock()
 ACTIVE_PROCESSES: dict[str, subprocess.Popen[str]] = {}
 CANCELLED_TURNS: set[str] = set()
 VALID_STATUSES = {"unstarted", "studying", "covered", "mastered"}
+# Must equal CFBundleVersion in macos/Info.plist; bump both together when packaging.
 RUNTIME_VERSION = 34
 
 TEACHING_FEATURES = {
@@ -92,6 +102,7 @@ def empty_state() -> dict[str, Any]:
         "papers": [],
         "sessions": [],
         "threads": [],
+        "bridge_conversations": [],
         "updated_at": None,
     }
 
@@ -133,13 +144,13 @@ def inferred_study_thread_title(state: dict[str, Any], chat_thread: dict[str, An
 
 
 def ensure_layout() -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    MATERIALS_DIR.mkdir(parents=True, exist_ok=True)
-    (MATERIALS_DIR / "courses").mkdir(exist_ok=True)
-    (MATERIALS_DIR / "papers").mkdir(exist_ok=True)
-    HANDOFF_DIR.mkdir(exist_ok=True)
+    ensure_layout_without_state_recursion()
     if not STATE_PATH.exists():
-        write_state(empty_state())
+        with state_file_lock():
+            # Re-check under the lock so two starting processes cannot both
+            # create an empty state and erase what the first one saved.
+            if not STATE_PATH.exists():
+                write_state(empty_state())
 
 
 def read_state() -> dict[str, Any]:
@@ -164,6 +175,12 @@ def read_state() -> dict[str, Any]:
             inferred_title = inferred_study_thread_title(state, chat_thread)
             if inferred_title:
                 chat_thread["title"] = inferred_title
+        raw_conversations = state.get("bridge_conversations")
+        state["bridge_conversations"] = [
+            normalize_bridge_conversation(item)
+            for item in (raw_conversations if isinstance(raw_conversations, list) else [])
+            if isinstance(item, dict)
+        ]
         return state
 
 
@@ -202,16 +219,109 @@ def ensure_layout_without_state_recursion() -> None:
     HANDOFF_DIR.mkdir(exist_ok=True)
 
 
-def write_state(state: dict[str, Any]) -> None:
-    ensure_layout_without_state_recursion()
+# -- Safe state mutation ------------------------------------------------------
+#
+# Every read-modify-write of state.json goes through mutate_state(). It holds
+# LOCK (other threads in this process) plus an exclusive fcntl lock on
+# state.json.lock (other Coursepath processes, such as `tracker.py
+# record-session` while the app is running) across the re-read, the change,
+# and the atomic write, so no writer can save a stale copy over changes that
+# another thread or process committed in the meantime. Slow work (PDF copying,
+# extraction, splicing) happens before entering the block; the block then
+# merges its result into the freshly read state. Readers need no file lock
+# because write_state() replaces state.json atomically.
+#
+# Both locks are reentrant for the holding thread, so a transaction may call
+# helpers that take them again. A nested mutate_state() is its own
+# transaction: it re-reads and writes immediately, so the enclosing block must
+# not write afterwards. write_state() refuses that (and any other stale
+# snapshot) with StaleStateError instead of silently erasing newer changes.
+
+_STATE_FILE_LOCK: dict[str, Any] = {"depth": 0, "descriptor": None}
+
+
+class StaleStateError(RuntimeError):
+    """A write was based on an older state.json than the one now on disk."""
+
+
+def state_lock_path() -> Path:
+    # A separate, never-replaced file: locking state.json itself would stop
+    # working as soon as os.replace() swaps in a new inode.
+    return STATE_PATH.with_name(STATE_PATH.name + ".lock")
+
+
+@contextlib.contextmanager
+def state_file_lock() -> Iterator[None]:
+    """Hold LOCK and the cross-process state lock; reentrant for the holding thread."""
     with LOCK:
+        holder = _STATE_FILE_LOCK
+        if holder["depth"] == 0:
+            ensure_layout_without_state_recursion()
+            descriptor = os.open(state_lock_path(), os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                if fcntl is not None:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX)
+            except BaseException:
+                os.close(descriptor)
+                raise
+            holder["descriptor"] = descriptor
+        holder["depth"] += 1
+        try:
+            yield
+        finally:
+            holder["depth"] -= 1
+            if holder["depth"] == 0:
+                descriptor, holder["descriptor"] = holder["descriptor"], None
+                try:
+                    if fcntl is not None:
+                        fcntl.flock(descriptor, fcntl.LOCK_UN)
+                finally:
+                    os.close(descriptor)
+
+
+class StateMutation:
+    """The state as re-read under the lock. Set ``changed = False`` to skip the write."""
+
+    __slots__ = ("state", "changed")
+
+    def __init__(self, state: dict[str, Any]) -> None:
+        self.state = state
+        self.changed = True
+
+
+@contextlib.contextmanager
+def mutate_state() -> Iterator[StateMutation]:
+    """Re-read, mutate, and atomically write state.json under both locks.
+
+    If the block raises, nothing is written. A block that leaves
+    ``mutation.changed`` False writes nothing and keeps the revision.
+    """
+    with state_file_lock():
+        mutation = StateMutation(read_state())
+        yield mutation
+        if mutation.changed:
+            write_state(mutation.state)
+
+
+def write_state(state: dict[str, Any]) -> None:
+    """Atomically save ``state``; mutations should use mutate_state() instead."""
+    ensure_layout_without_state_recursion()
+    with state_file_lock():
         disk_revision = 0
         if STATE_PATH.exists():
             try:
                 disk_revision = int(json.loads(STATE_PATH.read_text(encoding="utf-8")).get("revision", 0))
             except (OSError, ValueError, json.JSONDecodeError):
                 disk_revision = 0
-        state["revision"] = max(int(state.get("revision", 0)), disk_revision) + 1
+        base_revision = int(state.get("revision", 0))
+        if base_revision < disk_revision:
+            # Another writer saved after this copy was read. Saving it would
+            # erase that writer's changes, so fail loudly instead.
+            raise StaleStateError(
+                "Coursepath's saved progress changed while this update was being made, "
+                "so the update was not saved. Try again."
+            )
+        state["revision"] = max(base_revision, disk_revision) + 1
         state["updated_at"] = now_iso()
         temporary = STATE_PATH.with_suffix(".json.tmp")
         temporary.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -468,12 +578,33 @@ def infer_topic_sections(
     return sections, "table_of_contents"
 
 
+def reserve_material_directory(kind: str, base: str, taken: set[str]) -> tuple[str, Path]:
+    """Claim a fresh materials/<kind>/<id> folder for an import.
+
+    mkdir is atomic, so concurrent imports (in any process) never share an ID,
+    and a folder left by an earlier failed import is skipped, never reused.
+    """
+    parent = MATERIALS_DIR / kind
+    parent.mkdir(parents=True, exist_ok=True)
+    counter = 1
+    while True:
+        candidate = base if counter == 1 else f"{base}-{counter}"
+        counter += 1
+        if candidate in taken:
+            continue
+        directory = parent / candidate
+        try:
+            directory.mkdir()
+        except FileExistsError:
+            continue
+        return candidate, directory
+
+
 def import_course(pdf_path: Path, code: str, name: str, chunk_size: int = 10) -> dict[str, Any]:
-    state = read_state()
-    existing = {course["id"] for course in state["courses"]}
-    course_id = unique_id(slugify(code or name), existing)
-    course_dir = MATERIALS_DIR / "courses" / course_id
-    course_dir.mkdir(parents=True, exist_ok=False)
+    existing = {course["id"] for course in read_state()["courses"]}
+    course_id, course_dir = reserve_material_directory("courses", slugify(code or name), existing)
+    # Slow PDF work runs before the mutation lock; the result is merged into
+    # freshly read state below so concurrent saves are never overwritten.
     destination = course_dir / "source.pdf"
     shutil.copy2(pdf_path, destination)
     page_count = pdf_page_count(destination)
@@ -492,8 +623,10 @@ def import_course(pdf_path: Path, code: str, name: str, chunk_size: int = 10) ->
         "structure_source": structure_source,
         "created_at": now_iso(),
     }
-    state["courses"].append(course)
-    write_state(state)
+    with mutate_state() as mutation:
+        if any(item["id"] == course_id for item in mutation.state["courses"]):
+            raise ValueError(f"A course with ID {course_id} was added during this import. Import the PDF again.")
+        mutation.state["courses"].append(course)
     return course
 
 
@@ -617,20 +750,19 @@ def connect_provider(provider: str) -> None:
 
 
 def recover_interrupted_threads() -> None:
-    state = read_state()
-    changed = False
-    for chat_thread in state.get("threads", []):
-        if chat_thread.get("status") == "running":
-            chat_thread["status"] = "failed"
-            chat_thread["error"] = "This response was interrupted when Coursepath closed. Send your message again to continue."
-            chat_thread["active_turn_id"] = None
-            chat_thread["streaming_response"] = None
-            chat_thread["activity"] = None
-            chat_thread["turn_started_at"] = None
-            chat_thread["updated_at"] = now_iso()
-            changed = True
-    if changed:
-        write_state(state)
+    with mutate_state() as mutation:
+        changed = False
+        for chat_thread in mutation.state.get("threads", []):
+            if chat_thread.get("status") == "running":
+                chat_thread["status"] = "failed"
+                chat_thread["error"] = "This response was interrupted when Coursepath closed. Send your message again to continue."
+                chat_thread["active_turn_id"] = None
+                chat_thread["streaming_response"] = None
+                chat_thread["activity"] = None
+                chat_thread["turn_started_at"] = None
+                chat_thread["updated_at"] = now_iso()
+                changed = True
+        mutation.changed = changed
 
 
 def create_chat_thread(
@@ -678,8 +810,8 @@ def create_chat_thread(
         "created_at": now_iso(),
         "updated_at": now_iso(),
     }
-    with LOCK:
-        state = read_state()
+    with mutate_state() as mutation:
+        state = mutation.state
         if course_id and assigned_section_ids:
             course = find_course(state, course_id)
             sections_by_id = {section["id"]: section for section in course["sections"]}
@@ -691,7 +823,6 @@ def create_chat_thread(
                     section["status"] = "studying"
                     section["updated_at"] = now_iso()
         state["threads"].append(chat_thread)
-        write_state(state)
     threading.Thread(
         target=run_provider_turn,
         args=(local_id, provider_prompt, True, turn_id),
@@ -707,9 +838,8 @@ def send_chat_message(
 ) -> dict[str, Any]:
     if not message.strip():
         raise ValueError("Write a message first")
-    with LOCK:
-        state = read_state()
-        chat_thread = find_thread(state, thread_id)
+    with mutate_state() as mutation:
+        chat_thread = find_thread(mutation.state, thread_id)
         if chat_thread["status"] == "running":
             raise ValueError("Wait for the current response to finish")
         if teaching_style is not None:
@@ -740,7 +870,6 @@ def send_chat_message(
         chat_thread["turn_started_at"] = now_iso()
         chat_thread["error"] = None
         chat_thread["updated_at"] = now_iso()
-        write_state(state)
     threading.Thread(
         target=run_provider_turn,
         args=(thread_id, provider_prompt, first_turn, turn_id),
@@ -750,17 +879,16 @@ def send_chat_message(
 
 
 def update_thread_teaching_style(thread_id: str, value: Any) -> dict[str, Any]:
-    with LOCK:
-        state = read_state()
-        chat_thread = find_thread(state, thread_id)
+    with mutate_state() as mutation:
+        chat_thread = find_thread(mutation.state, thread_id)
         style = normalize_teaching_style(value)
-        if style != chat_thread.get("teaching_style"):
+        mutation.changed = style != chat_thread.get("teaching_style")
+        if mutation.changed:
             chat_thread["teaching_style"] = style
             chat_thread["teaching_style_revision"] = int(
                 chat_thread.get("teaching_style_revision", 1)
             ) + 1
             chat_thread["updated_at"] = now_iso()
-            write_state(state)
         return chat_thread
 
 
@@ -770,24 +898,20 @@ def rename_chat_thread(thread_id: str, title: str) -> dict[str, Any]:
         raise ValueError("The chat title cannot be empty")
     if len(cleaned) > 120:
         raise ValueError("The chat title is too long")
-    with LOCK:
-        state = read_state()
-        chat_thread = find_thread(state, thread_id)
+    with mutate_state() as mutation:
+        chat_thread = find_thread(mutation.state, thread_id)
         chat_thread["title"] = cleaned
         chat_thread["updated_at"] = now_iso()
-        write_state(state)
         return chat_thread
 
 
 def archive_chat_thread(thread_id: str, archived: bool) -> dict[str, Any]:
-    with LOCK:
-        state = read_state()
-        chat_thread = find_thread(state, thread_id)
+    with mutate_state() as mutation:
+        chat_thread = find_thread(mutation.state, thread_id)
         if chat_thread.get("status") == "running":
             raise ValueError("Stop the active response before archiving this chat")
         chat_thread["archived"] = archived
         chat_thread["updated_at"] = now_iso()
-        write_state(state)
         return chat_thread
 
 
@@ -805,6 +929,25 @@ def portable_message_text(value: Any) -> str:
     text = re.sub(r"\b[A-Za-z]:\\(?:Users\\)?[^\n`]+", "[local Coursepath file omitted]", text)
     text = re.sub(r"[^.\n]*\bAGENTS\.md\b[^.\n]*\.?", "", text, flags=re.IGNORECASE)
     return text
+
+
+PORTABLE_TEACHING_FEATURES = {
+    **TEACHING_FEATURES,
+    "interactive_mcq": "Use clickable multiple-choice checks that reveal whether my answer is correct and explain why.",
+}
+
+
+def portable_teaching_lines(value: Any) -> list[str]:
+    """Teaching preferences phrased for a web chat that cannot run Coursepath."""
+    style = normalize_teaching_style(value)
+    lines = [
+        f"- {PORTABLE_TEACHING_FEATURES[feature]}"
+        for feature, enabled in style["features"].items()
+        if enabled
+    ]
+    if style.get("custom"):
+        lines.append(f"- {portable_message_text(style['custom'])}")
+    return lines or ["- Use a clear, interactive teaching style and check my understanding."]
 
 
 def build_web_handoff(thread_id: str, target: str) -> dict[str, Any]:
@@ -844,20 +987,7 @@ def build_web_handoff(thread_id: str, target: str) -> dict[str, Any]:
         for session in recent_sessions
     ] or ["- No prior Coursepath session summaries are recorded."]
 
-    style = normalize_teaching_style(chat_thread.get("teaching_style"))
-    portable_teaching_features = {
-        **TEACHING_FEATURES,
-        "interactive_mcq": "Use clickable multiple-choice checks that reveal whether my answer is correct and explain why.",
-    }
-    teaching_lines = [
-        f"- {portable_teaching_features[feature]}"
-        for feature, enabled in style["features"].items()
-        if enabled
-    ]
-    if style.get("custom"):
-        teaching_lines.append(f"- {portable_message_text(style['custom'])}")
-    if not teaching_lines:
-        teaching_lines = ["- Use a clear, interactive teaching style and check my understanding."]
+    teaching_lines = portable_teaching_lines(chat_thread.get("teaching_style"))
 
     messages = [
         ("Learner" if message.get("role") == "user" else "Tutor", portable_message_text(message.get("text")))
@@ -1046,17 +1176,20 @@ def parse_mobile_checkpoint(thread_id: str, raw_text: str) -> dict[str, Any]:
 
 
 def apply_mobile_checkpoint(thread_id: str, raw_text: str) -> dict[str, Any]:
-    checkpoint = parse_mobile_checkpoint(thread_id, raw_text)
-    covered = list(dict.fromkeys(
-        checkpoint["covered_section_ids"] + checkpoint["mastered_section_ids"]
-    ))
-    session = record_session(
-        checkpoint["course_id"],
-        covered,
-        checkpoint["mastered_section_ids"],
-        f"Mobile continuation: {checkpoint['summary']}",
-        checkpoint["mastery_evidence"],
-    )
+    # Validate and record under one lock so the checkpoint is applied to the
+    # same state it was checked against.
+    with state_file_lock():
+        checkpoint = parse_mobile_checkpoint(thread_id, raw_text)
+        covered = list(dict.fromkeys(
+            checkpoint["covered_section_ids"] + checkpoint["mastered_section_ids"]
+        ))
+        session = record_session(
+            checkpoint["course_id"],
+            covered,
+            checkpoint["mastered_section_ids"],
+            f"Mobile continuation: {checkpoint['summary']}",
+            checkpoint["mastery_evidence"],
+        )
     return {"checkpoint": checkpoint, "session": session}
 
 
@@ -1070,11 +1203,11 @@ def terminate_process(process: subprocess.Popen[str]) -> None:
 
 
 def stop_chat_thread(thread_id: str) -> dict[str, Any]:
-    with LOCK:
-        state = read_state()
-        chat_thread = find_thread(state, thread_id)
+    with mutate_state() as mutation:
+        chat_thread = find_thread(mutation.state, thread_id)
         turn_id = str(chat_thread.get("active_turn_id") or "")
         if chat_thread.get("status") != "running" or not turn_id:
+            mutation.changed = False
             return chat_thread
         with PROCESS_LOCK:
             CANCELLED_TURNS.add(turn_id)
@@ -1100,7 +1233,6 @@ def stop_chat_thread(thread_id: str) -> dict[str, Any]:
                 {"role": "system", "text": "Response stopped.", "created_at": now_iso()}
             )
         chat_thread["updated_at"] = now_iso()
-        write_state(state)
         return chat_thread
 
 
@@ -1113,10 +1245,10 @@ def update_live_thread(
     provider_session_id: str | None = None,
 ) -> bool:
     """Publish provider progress without allowing an obsolete turn to overwrite state."""
-    with LOCK:
-        state = read_state()
-        chat_thread = find_thread(state, thread_id)
+    with mutate_state() as mutation:
+        chat_thread = find_thread(mutation.state, thread_id)
         if chat_thread.get("status") != "running" or chat_thread.get("active_turn_id") != turn_id:
+            mutation.changed = False
             return False
         changed = False
         updates = {
@@ -1128,9 +1260,9 @@ def update_live_thread(
             if value is not None and chat_thread.get(key) != value:
                 chat_thread[key] = value
                 changed = True
+        mutation.changed = changed
         if changed:
             chat_thread["updated_at"] = now_iso()
-            write_state(state)
         return True
 
 
@@ -1146,10 +1278,10 @@ def run_provider_turn(thread_id: str, prompt: str, first_turn: bool, turn_id: st
             session_id, response = run_claude_turn(chat_thread, prompt, first_turn, turn_id)
         if not response.strip():
             raise RuntimeError("The provider returned an empty response")
-        with LOCK:
-            state = read_state()
-            current = find_thread(state, thread_id)
+        with mutate_state() as mutation:
+            current = find_thread(mutation.state, thread_id)
             if current.get("active_turn_id") != turn_id or current.get("status") != "running":
+                mutation.changed = False
                 return
             current["provider_session_id"] = session_id
             current["messages"].append(
@@ -1162,12 +1294,11 @@ def run_provider_turn(thread_id: str, prompt: str, first_turn: bool, turn_id: st
             current["turn_started_at"] = None
             current["error"] = None
             current["updated_at"] = now_iso()
-            write_state(state)
     except Exception as error:
-        with LOCK:
-            state = read_state()
-            current = find_thread(state, thread_id)
+        with mutate_state() as mutation:
+            current = find_thread(mutation.state, thread_id)
             if current.get("active_turn_id") != turn_id or current.get("status") != "running":
+                mutation.changed = False
                 return
             partial_response = str(current.get("streaming_response") or "").strip()
             if partial_response:
@@ -1184,7 +1315,6 @@ def run_provider_turn(thread_id: str, prompt: str, first_turn: bool, turn_id: st
             current["turn_started_at"] = None
             current["error"] = str(error) or error.__class__.__name__
             current["updated_at"] = now_iso()
-            write_state(state)
 
 
 def run_active_process(
@@ -1404,27 +1534,26 @@ def state_for_client() -> dict[str, Any]:
 
 
 def update_section(course_id: str, section_id: str, updates: dict[str, Any]) -> dict[str, Any]:
-    state = read_state()
-    course = find_course(state, course_id)
-    section = next((item for item in course["sections"] if item["id"] == section_id), None)
-    if not section:
-        raise KeyError(f"Unknown section: {section_id}")
-    if "status" in updates:
-        status = str(updates["status"])
-        if status not in VALID_STATUSES:
-            raise ValueError(f"Invalid status: {status}")
-        section["status"] = status
-    if "title" in updates:
-        section["title"] = str(updates["title"]).strip() or section["title"]
-    if "start_page" in updates:
-        section["start_page"] = max(1, int(updates["start_page"]))
-    if "end_page" in updates:
-        section["end_page"] = min(course["page_count"], int(updates["end_page"]))
-    if section["end_page"] < section["start_page"]:
-        raise ValueError("The end page must not precede the start page")
-    section["updated_at"] = now_iso()
-    write_state(state)
-    return section
+    with mutate_state() as mutation:
+        course = find_course(mutation.state, course_id)
+        section = next((item for item in course["sections"] if item["id"] == section_id), None)
+        if not section:
+            raise KeyError(f"Unknown section: {section_id}")
+        if "status" in updates:
+            status = str(updates["status"])
+            if status not in VALID_STATUSES:
+                raise ValueError(f"Invalid status: {status}")
+            section["status"] = status
+        if "title" in updates:
+            section["title"] = str(updates["title"]).strip() or section["title"]
+        if "start_page" in updates:
+            section["start_page"] = max(1, int(updates["start_page"]))
+        if "end_page" in updates:
+            section["end_page"] = min(course["page_count"], int(updates["end_page"]))
+        if section["end_page"] < section["start_page"]:
+            raise ValueError("The end page must not precede the start page")
+        section["updated_at"] = now_iso()
+        return section
 
 
 def choose_next_sections(course: dict[str, Any], target_pages: int) -> list[dict[str, Any]]:
@@ -1504,11 +1633,16 @@ def splice_study_pdf(
             f"-sOutputFile={partial}",
             str(source),
         ]
-    completed = subprocess.run(command, capture_output=True, text=True, timeout=120)
-    if completed.returncode != 0 or not partial.exists() or partial.stat().st_size == 0:
-        detail = (completed.stderr or completed.stdout or "PDF extraction failed").strip()
-        raise RuntimeError(detail[-500:])
-    os.replace(partial, destination)
+    try:
+        completed = subprocess.run(command, capture_output=True, text=True, timeout=120)
+        if completed.returncode != 0 or not partial.exists() or partial.stat().st_size == 0:
+            detail = (completed.stderr or completed.stdout or "PDF extraction failed").strip()
+            raise RuntimeError(detail[-500:])
+        os.replace(partial, destination)
+    except BaseException:
+        # Only this call's own temporary output is removed on failure.
+        partial.unlink(missing_ok=True)
+        raise
     return destination, start_page, end_page
 
 
@@ -1518,6 +1652,7 @@ def build_portable_study_packet(
     recent_sessions: list[dict[str, Any]],
     include_review: bool,
     study_context: dict[str, Any] | None = None,
+    extra_context: str = "",
 ) -> str:
     """Build a self-contained prompt that works outside the local Coursepath app."""
     context = study_context if isinstance(study_context, dict) else {}
@@ -1530,8 +1665,9 @@ def build_portable_study_packet(
     assignments = "\n".join(
         f"- `{section['id']}` — {section['title']} (PDF pages {section['start_page']}–{section['end_page']})\n"
         f"  - Current Coursepath status: {section.get('status', 'unstarted')}\n"
-        f"  - Teaching depth: {paper_depth or section_teaching_depth(section)}\n"
-        f"  - Progress-aware handling: {section_teaching_depth(section)}"
+        f"  - Teaching depth: {paper_depth or section_teaching_depth(section)}"
+        # With a paper priority, the section's own progress still shapes the lesson.
+        + (f"\n  - Progress-aware handling: {section_teaching_depth(section)}" if paper_depth else "")
         for section in selected
     )
     recent_lines = "\n".join(
@@ -1556,6 +1692,7 @@ def build_portable_study_packet(
 - Reason: {portable_message_text(context.get('reason') or 'This material supports understanding of the paper.')}
 - Concepts to emphasize: {concept_line or 'Use the assigned section title and source material to determine the central concepts.'}
 """
+    extra_block = f"\n{extra_context.strip()}" if extra_context.strip() else ""
     return f"""Teach me the assigned course material using the PDF excerpt attached to this message.
 
 # Course and goal
@@ -1571,7 +1708,7 @@ def build_portable_study_packet(
 # Assigned material and teaching depth
 
 {assignments}
-{paper_context}
+{paper_context}{extra_block}
 
 # Recent learning context
 
@@ -1676,7 +1813,7 @@ Paper ID: `{paper_id}`
 
 - Teach this topic directly from general knowledge. Do not open, cite, or use imported course PDFs or extracted course page files.
 - Use the paper context above only to focus the lesson; this is not a lesson about material from a course reader.
-- Start from the conceptual basics, while briefly reviewing and then building on relevant knowledge the learner has already demonstrated.
+- Start from the conceptual basics, while briefly reviewing and then building on relevant material Coursepath records the learner as having covered or mastered.
 - Teach interactively, explain one coherent idea at a time, and pause for the learner's answers.
 - Diagnose misconceptions instead of merely revealing answers.
 - This standalone topic is not tied to a tracked course section. Do not call `tracker.py record-session` and do not change any course progress.
@@ -1696,11 +1833,11 @@ Paper ID: `{paper_id}`
 
 def import_paper(body: bytes, filename: str, title: str) -> dict[str, Any]:
     validate_pdf_bytes(body)
-    state = read_state()
-    existing = {paper["id"] for paper in state["papers"]}
-    paper_id = unique_id(slugify(title or Path(filename).stem, "paper"), existing)
-    paper_dir = MATERIALS_DIR / "papers" / paper_id
-    paper_dir.mkdir(parents=True, exist_ok=False)
+    existing = {paper["id"] for paper in read_state()["papers"]}
+    paper_id, paper_dir = reserve_material_directory(
+        "papers", slugify(title or Path(filename).stem, "paper"), existing
+    )
+    # Slow PDF work runs before the mutation lock (see import_course).
     destination = paper_dir / "source.pdf"
     destination.write_bytes(body)
     page_count = pdf_page_count(destination)
@@ -1719,12 +1856,6 @@ def import_paper(body: bytes, filename: str, title: str) -> dict[str, Any]:
     }
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     handoff_path = HANDOFF_DIR / f"{stamp}-{paper_id}-paper-map.md"
-    course_lines = "\n".join(
-        f"- `{course['id']}` — {course['code']}: {course['name']} ({course['page_count']} PDF pages)"
-        for course in state["courses"]
-    ) or "- No courses are currently imported. Import courses before running this analysis."
-    content = f"""# Paper prerequisite map: {paper['title']}\n\nPaper ID: `{paper_id}`\nPaper PDF: `{destination.resolve()}`\nPaper page text: `{(paper_dir / 'pages').resolve()}`\n\n## Imported courses\n\n{course_lines}\n\n## Task\n\nIdentify the minimal set of exact sections/pages from the imported courses needed to understand this paper. Distinguish required, helpful, and optional material. Exclude material already marked mastered unless it needs review. Order the recommendations as a dependency graph: give each one a `study_order` stage and a `depends_on` list of prerequisite section IDs. Independent prerequisites may share a stage. Follow the research-paper workflow in `AGENTS.md`, write a plan matching `templates/paper-plan.schema.json`, and apply it with:\n\n```bash\npython3 tracker.py apply-paper-plan --paper {paper_id} --json PLAN_JSON\n```\n"""
-    handoff_path.write_text(content, encoding="utf-8")
     prompt = (
         f"Analyze the research paper using the prepared Coursepath handoff in `{handoff_path.resolve()}`. "
         "Map its prerequisites to exact pages in my imported course readers and apply the resulting plan "
@@ -1732,8 +1863,18 @@ def import_paper(body: bytes, filename: str, title: str) -> dict[str, Any]:
     )
     paper["handoff_path"] = str(handoff_path.resolve())
     paper["prompt"] = prompt
-    state["papers"].append(paper)
-    write_state(state)
+    with mutate_state() as mutation:
+        state = mutation.state
+        if any(item["id"] == paper_id for item in state["papers"]):
+            raise ValueError(f"A paper with ID {paper_id} was added during this import. Import the PDF again.")
+        # Written under the lock so the handoff lists the courses in the state being saved.
+        course_lines = "\n".join(
+            f"- `{course['id']}` — {course['code']}: {course['name']} ({course['page_count']} PDF pages)"
+            for course in state["courses"]
+        ) or "- No courses are currently imported. Import courses before running this analysis."
+        content = f"""# Paper prerequisite map: {paper['title']}\n\nPaper ID: `{paper_id}`\nPaper PDF: `{destination.resolve()}`\nPaper page text: `{(paper_dir / 'pages').resolve()}`\n\n## Imported courses\n\n{course_lines}\n\n## Task\n\nIdentify the minimal set of exact sections/pages from the imported courses needed to understand this paper. Distinguish required, helpful, and optional material. Exclude material already marked mastered unless it needs review. Order the recommendations as a dependency graph: give each one a `study_order` stage and a `depends_on` list of prerequisite section IDs. Independent prerequisites may share a stage. Follow the research-paper workflow in `AGENTS.md`, write a plan matching `templates/paper-plan.schema.json`, and apply it with:\n\n```bash\npython3 tracker.py apply-paper-plan --paper {paper_id} --json PLAN_JSON\n```\n"""
+        handoff_path.write_text(content, encoding="utf-8")
+        state["papers"].append(paper)
     return {"paper": paper, "prompt": prompt, "handoff_path": str(handoff_path.resolve())}
 
 
@@ -1744,8 +1885,8 @@ def record_session(
     summary: str,
     mastery_evidence: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    with LOCK:
-        state = read_state()
+    with mutate_state() as mutation:
+        state = mutation.state
         course = find_course(state, course_id)
         valid_ids = {section["id"] for section in course["sections"]}
         unknown = (set(section_ids) | set(mastered_ids)) - valid_ids
@@ -1769,13 +1910,22 @@ def record_session(
         }
         state["sessions"].append(session)
         state["sessions"] = state["sessions"][-200:]
-        write_state(state)
         return session
 
 
 def replace_sections(course_id: str, replacements: list[dict[str, Any]]) -> None:
-    state = read_state()
-    course = find_course(state, course_id)
+    with mutate_state() as mutation:
+        apply_section_replacements(find_course(mutation.state, course_id), course_id, replacements)
+
+
+def apply_section_replacements(
+    course: dict[str, Any], course_id: str, replacements: list[dict[str, Any]]
+) -> None:
+    """Replace a course's sections in place, carrying over overlapping progress.
+
+    Call only on state obtained from mutate_state(), so the carried-over
+    statuses are the current ones rather than a stale snapshot's.
+    """
     old_sections = course["sections"]
     new_sections: list[dict[str, Any]] = []
     for index, item in enumerate(replacements, start=1):
@@ -1804,27 +1954,29 @@ def replace_sections(course_id: str, replacements: list[dict[str, Any]]) -> None
             }
         )
     course["sections"] = sorted(new_sections, key=lambda item: item["start_page"])
-    write_state(state)
 
 
 def refine_course_sections(course_id: str) -> int:
-    state = read_state()
-    course = find_course(state, course_id)
+    page_count = int(find_course(read_state(), course_id)["page_count"])
     pages_dir = MATERIALS_DIR / "courses" / course_id / "pages"
-    replacements, source = infer_topic_sections(
-        course_id, pages_dir, int(course["page_count"]), 10
-    )
+    # Reading the page files happens before the mutation lock.
+    replacements, source = infer_topic_sections(course_id, pages_dir, page_count, 10)
     for replacement in replacements:
         replacement.pop("status", None)
-    replace_sections(course_id, replacements)
-    state = read_state()
-    find_course(state, course_id)["structure_source"] = source
-    write_state(state)
+    with mutate_state() as mutation:
+        course = find_course(mutation.state, course_id)
+        apply_section_replacements(course, course_id, replacements)
+        course["structure_source"] = source
     return len(replacements)
 
 
 def apply_paper_plan(paper_id: str, plan: dict[str, Any]) -> None:
-    state = read_state()
+    with mutate_state() as mutation:
+        apply_paper_plan_to_state(mutation.state, paper_id, plan)
+
+
+def apply_paper_plan_to_state(state: dict[str, Any], paper_id: str, plan: dict[str, Any]) -> None:
+    """Validate a prerequisite plan against ``state`` and store it on the paper."""
     paper = find_paper(state, paper_id)
     valid_priorities = {"required", "helpful", "optional"}
     recommendations = plan.get("recommendations", [])
@@ -1889,7 +2041,1086 @@ def apply_paper_plan(paper_id: str, plan: dict[str, Any]) -> None:
     paper["uncovered_prerequisites"] = plan.get("uncovered_prerequisites", [])
     paper["status"] = "ready"
     paper["analyzed_at"] = now_iso()
-    write_state(state)
+
+
+# ---------------------------------------------------------------------------
+# Local browser-extension bridge
+#
+# A paired Chrome extension can launch fresh ChatGPT/Claude web chats from
+# Coursepath material and link any number of provider conversation URLs to a
+# study topic. Bridge activity never records coverage or mastery; that still
+# requires the reviewed checkpoint or record-session workflow. Its only
+# progress change: when the extension reports the conversation URL of a chat it
+# launched (an automatic link), the launch's still-unstarted sections become
+# studying. Creating, claiming, failing, canceling, or letting a launch expire,
+# and linking a URL by hand (including one started on a phone), change nothing.
+# ---------------------------------------------------------------------------
+
+BRIDGE_PROVIDERS = {"chatgpt", "claude"}
+BRIDGE_TOPIC_KINDS = {"sections", "thread", "concept"}
+BRIDGE_SOURCES = {"auto", "manual"}
+BRIDGE_PAIRING_CODE_TTL_SECONDS = 300
+BRIDGE_PAIRING_MAX_ATTEMPTS = 5
+BRIDGE_LAUNCH_TTL_SECONDS = 900
+# A leftover bridge PDF this old cannot belong to any live launch, even one of
+# another Coursepath process sharing the folder (PDF splicing times out at 120 s).
+BRIDGE_PDF_ORPHAN_AGE_SECONDS = BRIDGE_LAUNCH_TTL_SECONDS + 300
+BRIDGE_MAX_LIVE_LAUNCHES = 20
+BRIDGE_MAX_BODY_BYTES = 256 * 1024
+BRIDGE_CLAIM_HEADER = "X-Coursepath-Launch-Claim"
+BRIDGE_ORIGIN_HEADER = "X-Coursepath-Extension-Origin"
+BRIDGE_ACTIVE_WINDOW_SECONDS = 120  # The extension checks in about every 30 seconds.
+BRIDGE_LOCK = threading.RLock()
+BRIDGE_PAIRING: dict[str, Any] = {}
+BRIDGE_LAUNCHES: dict[str, dict[str, Any]] = {}
+BRIDGE_RESERVED_LAUNCHES: set[str] = set()  # Launch IDs whose lesson PDF is still being made.
+BRIDGE_ACTIVITY: dict[str, Any] = {}  # Last authenticated extension request (memory only).
+BRIDGE_PDF_NAME_PATTERN = re.compile(r"bridge-([0-9a-f]{12})-[A-Za-z0-9._-]+\.pdf")
+BRIDGE_STUDY_CONTEXT_FIELDS = {"paper_title", "priority", "reason", "concepts"}
+BRIDGE_STUDY_CONTEXT_LIMITS = {"paper_title": 300, "reason": 1500}
+BRIDGE_STUDY_CONTEXT_MAX_CONCEPTS = 12
+BRIDGE_STUDY_CONTEXT_CONCEPT_LIMIT = 120
+# file: URLs, ~/..., UNC shares, drive letters, and absolute paths under the
+# usual macOS/Unix roots. A URL path such as https://host/Users/... is not local.
+LOCAL_PATH_PATTERN = re.compile(
+    r"file:/|~/|\\\\[^\\\s]+\\|\b[A-Za-z]:[\\/]"
+    r"|(?<![\w.:/])/(?:Users|Volumes|private|var|tmp|home|opt|etc|usr|Library|System|Applications|mnt|root)/",
+    re.IGNORECASE,
+)
+EXTENSION_ORIGIN_PATTERN = re.compile(r"chrome-extension://[a-p]{32}")
+LOCAL_HOST_PATTERN = re.compile(r"(127\.0\.0\.1|localhost):(\d{1,5})", re.IGNORECASE)
+PROVIDER_CONVERSATION_ID = r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
+PAIRING_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+BRIDGE_NEW_CHAT_URLS = {"chatgpt": "https://chatgpt.com/", "claude": "https://claude.ai/new"}
+
+
+class BridgeError(Exception):
+    """A bridge request failure with an HTTP status."""
+
+    def __init__(self, message: str, status: int = 400) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def bridge_clock() -> float:
+    return time.monotonic()
+
+
+def bridge_digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def constant_time_equal(left: str, right: str) -> bool:
+    return hmac.compare_digest(left.encode("utf-8"), right.encode("utf-8"))
+
+
+def short_text(value: Any, limit: int) -> str:
+    text = re.sub(r"\s+", " ", portable_message_text(value)).strip()
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+# -- Pairing and bearer-token storage ---------------------------------------
+
+def bridge_auth_path() -> Path:
+    """The bridge credential lives beside, never inside, state.json."""
+    override = os.environ.get("COURSEPATH_BRIDGE_AUTH_PATH")
+    return Path(override).expanduser().resolve() if override else STATE_DIR / "bridge-auth.json"
+
+
+def read_bridge_auth() -> dict[str, Any] | None:
+    try:
+        data = json.loads(bridge_auth_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (
+        not isinstance(data, dict)
+        or not re.fullmatch(r"[0-9a-f]{64}", str(data.get("token_sha256") or ""))
+        or not EXTENSION_ORIGIN_PATTERN.fullmatch(str(data.get("origin") or ""))
+    ):
+        return None
+    return data
+
+
+def write_bridge_auth(data: dict[str, Any]) -> None:
+    path = bridge_auth_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump(data, handle)
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, path)
+
+
+def note_bridge_activity(origin: str) -> None:
+    """Remember the last authenticated extension request (never persisted)."""
+    with BRIDGE_LOCK:
+        BRIDGE_ACTIVITY.clear()
+        BRIDGE_ACTIVITY.update({"origin": origin, "seen": bridge_clock(), "seen_at": now_iso()})
+
+
+def bridge_pairing_status() -> dict[str, Any]:
+    purge_bridge_launches()
+    auth = read_bridge_auth()
+    with BRIDGE_LOCK:
+        code_pending = bool(BRIDGE_PAIRING) and bridge_clock() < BRIDGE_PAIRING["expires_at"]
+        activity = dict(BRIDGE_ACTIVITY)
+    seen_seconds = None
+    if auth is not None and activity.get("origin") == auth["origin"]:
+        seen_seconds = max(0, int(bridge_clock() - activity["seen"]))
+    return {
+        "paired": auth is not None,
+        "origin": auth["origin"] if auth else None,
+        "paired_at": auth.get("paired_at") if auth else None,
+        "code_pending": code_pending,
+        # `paired` means configured. `active` means the paired extension made an
+        # authenticated request within the window; it resets when Coursepath restarts.
+        "active": seen_seconds is not None and seen_seconds <= BRIDGE_ACTIVE_WINDOW_SECONDS,
+        "last_seen_at": activity.get("seen_at") if seen_seconds is not None else None,
+        "last_seen_seconds": seen_seconds,
+        "active_window_seconds": BRIDGE_ACTIVE_WINDOW_SECONDS,
+    }
+
+
+def create_bridge_pairing_code() -> dict[str, Any]:
+    code = "".join(secrets.choice(PAIRING_CODE_ALPHABET) for _ in range(8))
+    with BRIDGE_LOCK:
+        BRIDGE_PAIRING.clear()
+        BRIDGE_PAIRING.update({
+            "code_sha256": bridge_digest(code),
+            "expires_at": bridge_clock() + BRIDGE_PAIRING_CODE_TTL_SECONDS,
+            "attempts": 0,
+        })
+    return {"code": f"{code[:4]}-{code[4:]}", "expires_in": BRIDGE_PAIRING_CODE_TTL_SECONDS}
+
+
+def revoke_bridge_pairing_code() -> None:
+    with BRIDGE_LOCK:
+        BRIDGE_PAIRING.clear()
+
+
+def drop_all_bridge_launches() -> list[dict[str, Any]]:
+    """Forget every live launch and cancel those still being prepared.
+
+    Call with BRIDGE_LOCK held, then pass the result to
+    discard_bridge_launch_pdfs() once the lock is released. A launch whose PDF
+    is still being made finds its reservation gone when it tries to register,
+    and deletes its own PDF (see register_bridge_launch()).
+    """
+    dropped = list(BRIDGE_LAUNCHES.values())
+    BRIDGE_LAUNCHES.clear()
+    BRIDGE_RESERVED_LAUNCHES.clear()
+    return dropped
+
+
+def revoke_bridge_pairing() -> None:
+    """Forget the paired extension, any pending code, and all live launches."""
+    with BRIDGE_LOCK:
+        BRIDGE_PAIRING.clear()
+        dropped = drop_all_bridge_launches()
+        BRIDGE_ACTIVITY.clear()
+        bridge_auth_path().unlink(missing_ok=True)
+    discard_bridge_launch_pdfs(dropped)
+
+
+def exchange_bridge_pairing_code(code: Any, origin: str) -> dict[str, Any]:
+    if not EXTENSION_ORIGIN_PATTERN.fullmatch(origin or ""):
+        raise BridgeError("Pairing is only available to the Coursepath Chrome extension", 403)
+    normalized = re.sub(r"[\s-]", "", str(code or "")).upper()
+    with BRIDGE_LOCK:
+        if not BRIDGE_PAIRING or bridge_clock() >= BRIDGE_PAIRING["expires_at"]:
+            BRIDGE_PAIRING.clear()
+            raise BridgeError("No active pairing code. Create a new one in Coursepath.", 410)
+        if not constant_time_equal(bridge_digest(normalized), BRIDGE_PAIRING["code_sha256"]):
+            BRIDGE_PAIRING["attempts"] += 1
+            if BRIDGE_PAIRING["attempts"] >= BRIDGE_PAIRING_MAX_ATTEMPTS:
+                BRIDGE_PAIRING.clear()
+            raise BridgeError("That pairing code is not valid", 401)
+        BRIDGE_PAIRING.clear()
+        token = secrets.token_urlsafe(32)  # 256 bits of entropy
+        write_bridge_auth({
+            "version": 1,
+            "token_sha256": bridge_digest(token),
+            "origin": origin,
+            "paired_at": now_iso(),
+        })
+        dropped = drop_all_bridge_launches()
+        note_bridge_activity(origin)
+    discard_bridge_launch_pdfs(dropped)
+    return {"token": token, "origin": origin}
+
+
+def authenticate_bridge_extension(
+    origin: str | None,
+    authorization: str | None,
+    declared_origin: str | None = None,
+) -> dict[str, Any]:
+    auth = read_bridge_auth()
+    if auth is None:
+        raise BridgeError("Coursepath is not paired with an extension", 401)
+    if origin and declared_origin and not constant_time_equal(origin, declared_origin):
+        raise BridgeError("This extension is not the paired Coursepath extension", 403)
+    effective_origin = origin or declared_origin
+    if not effective_origin or not constant_time_equal(effective_origin, auth["origin"]):
+        raise BridgeError("This extension is not the paired Coursepath extension", 403)
+    match = re.fullmatch(r"Bearer ([A-Za-z0-9_-]{32,128})", authorization or "")
+    if not match or not constant_time_equal(bridge_digest(match.group(1)), auth["token_sha256"]):
+        raise BridgeError("The Coursepath bridge token is missing or invalid", 401)
+    return auth
+
+
+# -- Provider conversation URLs ---------------------------------------------
+
+def canonical_conversation_url(raw: Any, provider: str | None = None) -> tuple[str, str]:
+    """Return (provider, canonical URL) for an exact ChatGPT or Claude conversation URL."""
+    text = str(raw or "").strip()
+    invalid = ValueError(
+        "Use a conversation link such as https://chatgpt.com/c/… or https://claude.ai/chat/…"
+    )
+    if not text or len(text) > 2048 or any(char.isspace() or ord(char) < 32 or char == "\\" for char in text):
+        raise invalid
+    parts = urllib.parse.urlsplit(text)
+    if parts.scheme != "https":
+        raise invalid
+    host = parts.netloc.lower()
+    if host == "chatgpt.com":
+        match = re.fullmatch(rf"/(?:g/g-[A-Za-z0-9-]+/)?c/({PROVIDER_CONVERSATION_ID})/?", parts.path)
+        detected, canonical = "chatgpt", "https://chatgpt.com/c/{}"
+    elif host == "claude.ai":
+        match = re.fullmatch(rf"/chat/({PROVIDER_CONVERSATION_ID})/?", parts.path)
+        detected, canonical = "claude", "https://claude.ai/chat/{}"
+    else:
+        raise invalid
+    if not match:
+        raise invalid
+    if provider is not None and provider != detected:
+        raise ValueError(f"That link is a {detected} conversation, not {provider}")
+    return detected, canonical.format(match.group(1).lower())
+
+
+# -- Topics and conversations -----------------------------------------------
+
+def normalize_bridge_conversation(item: dict[str, Any]) -> dict[str, Any]:
+    item.setdefault("title", "")
+    item.setdefault("purpose", "")
+    item.setdefault("source", "manual")
+    item.setdefault("launch_id", None)
+    item.setdefault("created_at", None)
+    item.setdefault("last_opened_at", None)
+    item["archived"] = bool(item.get("archived", False))
+    return item
+
+
+def normalize_bridge_topic(state: dict[str, Any], raw: Any) -> tuple[dict[str, Any], str]:
+    """Validate a topic reference and return (topic, topic_key)."""
+    if not isinstance(raw, dict):
+        raise ValueError("Choose what this conversation is about")
+    kind = str(raw.get("kind") or "")
+    if kind == "sections":
+        course = find_course(state, str(raw.get("course_id") or ""))
+        values = raw.get("section_ids")
+        if not isinstance(values, list) or not values:
+            raise ValueError("Choose at least one course section")
+        requested = {str(item) for item in values}
+        ordered = [str(section["id"]) for section in course["sections"] if str(section["id"]) in requested]
+        if len(ordered) != len(requested):
+            raise ValueError("One or more sections do not exist")
+        return (
+            {"kind": "sections", "course_id": course["id"], "section_ids": ordered},
+            f"sections:{course['id']}:{','.join(ordered)}",
+        )
+    if kind == "thread":
+        chat_thread = find_thread(state, str(raw.get("thread_id") or ""))
+        return {"kind": "thread", "thread_id": chat_thread["id"]}, f"thread:{chat_thread['id']}"
+    if kind == "concept":
+        concept = re.sub(r"\s+", " ", str(raw.get("concept") or "")).strip()[:300]
+        if len(normalize_heading(concept)) < 2:
+            raise ValueError("Name the concept to study")
+        paper_id = str(raw.get("paper_id") or "") or None
+        if paper_id:
+            find_paper(state, paper_id)
+        return (
+            {"kind": "concept", "paper_id": paper_id, "concept": concept},
+            f"concept:{paper_id or ''}:{normalize_heading(concept)}",
+        )
+    raise ValueError("Topic kind must be sections, thread, or concept")
+
+
+def bridge_topic_label(state: dict[str, Any], topic: dict[str, Any]) -> str:
+    kind = topic.get("kind")
+    if kind == "sections":
+        course = next((item for item in state["courses"] if item["id"] == topic.get("course_id")), None)
+        if not course:
+            return "Course material"
+        code = str(course.get("code") or course["id"])
+        sections = [item for item in course["sections"] if item["id"] in set(topic.get("section_ids", []))]
+        if len(sections) == 1:
+            return f"{code} · {sections[0]['title']}"
+        if sections:
+            start = min(int(item["start_page"]) for item in sections)
+            end = max(int(item["end_page"]) for item in sections)
+            return f"{code} · {len(sections)} sections (p{start}–{end})"
+        return code
+    if kind == "thread":
+        chat_thread = next((item for item in state["threads"] if item["id"] == topic.get("thread_id")), None)
+        return str(chat_thread.get("title") or "Study chat") if chat_thread else "Study chat"
+    return str(topic.get("concept") or "Topic")
+
+
+def find_bridge_conversation(state: dict[str, Any], conversation_id: str) -> dict[str, Any]:
+    for item in state["bridge_conversations"]:
+        if item.get("id") == conversation_id:
+            return item
+    raise KeyError(f"Unknown conversation: {conversation_id}")
+
+
+def add_bridge_conversation(
+    topic: Any,
+    url: Any,
+    provider: str | None = None,
+    title: str = "",
+    purpose: str = "",
+    source: str = "manual",
+    launch_id: str | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """Link a provider conversation to a topic; returns (conversation, created).
+
+    Any number of URLs may share a topic. Re-adding the same URL for the same
+    topic returns the existing entry instead of duplicating it. Linking never
+    changes section progress.
+    """
+    if provider is not None and provider not in BRIDGE_PROVIDERS:
+        raise ValueError("Provider must be chatgpt or claude")
+    if source not in BRIDGE_SOURCES:
+        raise ValueError("Source must be auto or manual")
+    detected, canonical = canonical_conversation_url(url, provider)
+    with mutate_state() as mutation:
+        return link_bridge_conversation(
+            mutation.state, topic, detected, canonical, title, purpose, source, launch_id
+        )
+
+
+def link_bridge_conversation(
+    state: dict[str, Any],
+    topic: Any,
+    provider: str,
+    canonical_url: str,
+    title: str = "",
+    purpose: str = "",
+    source: str = "manual",
+    launch_id: str | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """Link an already-canonical URL to a topic in ``state`` from mutate_state()."""
+    normalized_topic, topic_key = normalize_bridge_topic(state, topic)
+    stamp = now_iso()
+    for existing in state["bridge_conversations"]:
+        if existing.get("topic_key") == topic_key and existing.get("url") == canonical_url:
+            existing["last_opened_at"] = stamp
+            existing["archived"] = False
+            if launch_id and not existing.get("launch_id"):
+                existing["launch_id"] = launch_id
+            return existing, False
+    conversation = {
+        "id": f"bc-{uuid.uuid4().hex[:12]}",
+        "topic_key": topic_key,
+        "topic": normalized_topic,
+        "provider": provider,
+        "url": canonical_url,
+        "title": str(title or "").strip()[:200] or bridge_topic_label(state, normalized_topic),
+        "purpose": str(purpose or "").strip()[:500],
+        "source": source,
+        "launch_id": launch_id,
+        "created_at": stamp,
+        "last_opened_at": stamp,
+        "archived": False,
+    }
+    state["bridge_conversations"].append(conversation)
+    return conversation, True
+
+
+def update_bridge_conversation(conversation_id: str, updates: dict[str, Any]) -> dict[str, Any]:
+    with mutate_state() as mutation:
+        state = mutation.state
+        conversation = find_bridge_conversation(state, conversation_id)
+        if "url" in updates:
+            _, canonical = canonical_conversation_url(updates["url"], conversation["provider"])
+            duplicate = any(
+                item is not conversation
+                and item.get("topic_key") == conversation["topic_key"]
+                and item.get("url") == canonical
+                for item in state["bridge_conversations"]
+            )
+            if duplicate:
+                raise ValueError("That conversation is already linked to this topic")
+            conversation["url"] = canonical
+        if "title" in updates:
+            cleaned = str(updates["title"] or "").strip()[:200]
+            if not cleaned:
+                raise ValueError("The conversation title cannot be empty")
+            conversation["title"] = cleaned
+        if "purpose" in updates:
+            conversation["purpose"] = str(updates["purpose"] or "").strip()[:500]
+        if "archived" in updates:
+            conversation["archived"] = bool(updates["archived"])
+        if updates.get("opened") is True:
+            conversation["last_opened_at"] = now_iso()
+        return conversation
+
+
+def unlink_bridge_conversation(conversation_id: str) -> dict[str, Any]:
+    """Forget a link. The provider chat itself and course progress are untouched."""
+    with mutate_state() as mutation:
+        state = mutation.state
+        conversation = find_bridge_conversation(state, conversation_id)
+        state["bridge_conversations"] = [
+            item for item in state["bridge_conversations"] if item.get("id") != conversation_id
+        ]
+        return conversation
+
+
+def bridge_topics() -> dict[str, Any]:
+    state = read_state()
+    by_key: dict[str, list[dict[str, Any]]] = {}
+    for conversation in state["bridge_conversations"]:
+        by_key.setdefault(str(conversation.get("topic_key")), []).append(conversation)
+    topics: list[dict[str, Any]] = []
+    emitted: set[str] = set()
+
+    def emit(topic: dict[str, Any], key: str, **extra: Any) -> None:
+        if key in emitted:
+            return
+        emitted.add(key)
+        topics.append({
+            "topic_key": key,
+            "topic": topic,
+            "label": bridge_topic_label(state, topic),
+            "conversations": by_key.get(key, []),
+            **extra,
+        })
+
+    for course in state["courses"]:
+        for section in course["sections"]:
+            emit(
+                {"kind": "sections", "course_id": course["id"], "section_ids": [section["id"]]},
+                f"sections:{course['id']}:{section['id']}",
+                status=section.get("status", "unstarted"),
+                pages=[section["start_page"], section["end_page"]],
+            )
+    for chat_thread in state["threads"]:
+        if not chat_thread.get("archived"):
+            emit({"kind": "thread", "thread_id": chat_thread["id"]}, f"thread:{chat_thread['id']}")
+    for paper in state["papers"]:
+        for item in paper.get("uncovered_prerequisites") or []:
+            concept = item.get("concept") if isinstance(item, dict) else item
+            if isinstance(concept, str) and len(normalize_heading(concept)) >= 2:
+                topic, key = normalize_bridge_topic(
+                    state, {"kind": "concept", "paper_id": paper["id"], "concept": concept}
+                )
+                emit(topic, key)
+    for key, conversations in by_key.items():
+        emit(conversations[0]["topic"], key)
+    return {
+        "courses": [
+            {"id": course["id"], "code": course.get("code"), "name": course.get("name")}
+            for course in state["courses"]
+        ],
+        "topics": topics,
+    }
+
+
+# -- Fresh-thread prompts -----------------------------------------------------
+
+def verified_progress_lines(
+    state: dict[str, Any], course: dict[str, Any], exclude_ids: set[str], limit: int = 15
+) -> list[str]:
+    evidence: dict[str, str] = {}
+    for session in state.get("sessions", []):
+        if session.get("course_id") == course["id"]:
+            for section_id, text in (session.get("mastery_evidence") or {}).items():
+                evidence[str(section_id)] = str(text)
+    rows = [
+        section for section in course["sections"]
+        if section["id"] not in exclude_ids and section.get("status") in {"mastered", "covered"}
+    ]
+    rows.sort(key=lambda section: section.get("status") != "mastered")
+    lines = []
+    for section in rows[:limit]:
+        # A status can be set by hand, so "demonstrated" is reserved for
+        # sections with recorded mastery evidence.
+        has_evidence = section["status"] == "mastered" and bool(evidence.get(section["id"], "").strip())
+        if has_evidence:
+            label = "Mastered (demonstrated in Coursepath)"
+        elif section["status"] == "mastered":
+            label = "Mastered (recorded in Coursepath)"
+        else:
+            label = "Covered (seen; mastery not yet recorded)"
+        line = (
+            f"- {label}: {short_text(section['title'], 120)} "
+            f"(PDF pages {section['start_page']}–{section['end_page']})"
+        )
+        if has_evidence:
+            line += f"; evidence: {short_text(evidence[section['id']], 160)}"
+        lines.append(line)
+    if len(rows) > limit:
+        lines.append(f"- …and {len(rows) - limit} more sections with recorded progress.")
+    return lines or ["- No other sections in this course have recorded progress yet."]
+
+
+def bridge_limitations_block() -> str:
+    return """# Important limitations
+
+- This is a fresh chat. There is no earlier transcript to continue; rely only on the Coursepath records in this message.
+- You cannot access local Coursepath files or update Coursepath directly.
+- Coursepath changes my progress only after I review it in the Coursepath app, so do not tell me a section is now recorded as covered or mastered."""
+
+
+def bridge_sections_prompt(
+    state: dict[str, Any],
+    course: dict[str, Any],
+    selected: list[dict[str, Any]],
+    teaching_style: Any,
+    include_review: bool = True,
+    study_context: dict[str, Any] | None = None,
+) -> str:
+    recent = [
+        {**session, "summary": short_text(session.get("summary") or "Prior Coursepath session", 280)}
+        for session in state.get("sessions", [])
+        if session.get("course_id") == course["id"]
+    ][-3:]
+    portable_sections = [{**section, "title": short_text(section["title"], 200)} for section in selected]
+    progress = verified_progress_lines(state, course, {section["id"] for section in selected})
+    extra = (
+        "# Recorded Coursepath progress elsewhere in this course\n\n"
+        "These statuses come from Coursepath's records; a section is described as demonstrated only when "
+        "Coursepath holds mastery evidence for it. Treat mastered material as established background "
+        "after a brief check; treat covered material as exposure only.\n\n"
+        + "\n".join(progress)
+        + "\n\n# Teaching preferences\n\n"
+        + "\n".join(portable_teaching_lines(teaching_style))
+        + "\n\n"
+        + bridge_limitations_block()
+    )
+    return build_portable_study_packet(
+        course, portable_sections, recent, include_review, study_context=study_context, extra_context=extra
+    )
+
+
+def validate_bridge_study_context(raw: Any) -> dict[str, Any]:
+    """Validate the optional paper context of a course-section launch.
+
+    A launch from a paper's prerequisite node carries why the material was
+    assigned, so the fresh chat keeps the paper's priority, reason, and
+    concepts. Fields are bounded plain text. Unknown fields, oversized
+    values, and local file paths are rejected rather than silently trimmed.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError("study_context must be a JSON object")
+    unknown = sorted(str(key) for key in raw if key not in BRIDGE_STUDY_CONTEXT_FIELDS)
+    if unknown:
+        raise ValueError(f"Unsupported study_context field: {unknown[0]}")
+
+    def clean(field: str, value: Any, limit: int) -> str:
+        if not isinstance(value, str):
+            raise ValueError(f"study_context {field} must be text")
+        text = re.sub(r"\s+", " ", value).strip()
+        if len(text) > limit:
+            raise ValueError(f"study_context {field} is too long (limit {limit} characters)")
+        if any(ord(char) < 32 or ord(char) == 127 for char in text):
+            raise ValueError(f"study_context {field} must be plain text")
+        if LOCAL_PATH_PATTERN.search(text):
+            raise ValueError(f"study_context {field} must not contain local file paths")
+        return text
+
+    paper_title = clean("paper_title", raw.get("paper_title", ""), BRIDGE_STUDY_CONTEXT_LIMITS["paper_title"])
+    if not paper_title:
+        raise ValueError("study_context needs the paper title")
+    priority = raw.get("priority")
+    if not isinstance(priority, str) or priority not in {"required", "helpful", "optional"}:
+        raise ValueError("study_context priority must be required, helpful, or optional")
+    reason_value = raw.get("reason")
+    reason = "" if reason_value is None else clean("reason", reason_value, BRIDGE_STUDY_CONTEXT_LIMITS["reason"])
+    concepts_value = raw.get("concepts")
+    if concepts_value is None:
+        concepts_value = []
+    if not isinstance(concepts_value, list):
+        raise ValueError("study_context concepts must be a list of text")
+    if len(concepts_value) > BRIDGE_STUDY_CONTEXT_MAX_CONCEPTS:
+        raise ValueError(f"study_context lists too many concepts (limit {BRIDGE_STUDY_CONTEXT_MAX_CONCEPTS})")
+    concepts: list[str] = []
+    for item in concepts_value:
+        concept = clean("concept", item, BRIDGE_STUDY_CONTEXT_CONCEPT_LIMIT)
+        if concept and concept not in concepts:
+            concepts.append(concept)
+    return {"paper_title": paper_title, "priority": priority, "reason": reason, "concepts": concepts}
+
+
+def paper_study_context(raw: Any) -> dict[str, Any] | None:
+    """Sanitize the paper context sent with an in-app study handoff.
+
+    The app also sends display-only recommendation fields (confidence,
+    study_order); those are dropped. The remaining fields go through the same
+    validation as bridge launches, so no unbounded text, control characters,
+    or local paths reach the portable prompt.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("study_context must be a JSON object")
+    known = {key: value for key, value in raw.items() if key in BRIDGE_STUDY_CONTEXT_FIELDS}
+    if not known:
+        return None
+    return validate_bridge_study_context(known)
+
+
+def bridge_concept_prompt(
+    state: dict[str, Any], concept: str, paper_id: str | None, reason: str, teaching_style: Any
+) -> str:
+    paper = next((item for item in state["papers"] if item["id"] == paper_id), None) if paper_id else None
+    paper_lines = ""
+    if paper:
+        paper_lines = (
+            f"- Related paper: {short_text(paper.get('title') or 'Research paper', 200)}\n"
+            f"- Paper context: {short_text(paper.get('paper_summary') or 'No summary recorded.', 600)}\n"
+        )
+    return f"""Teach me this topic from the conceptual basics upward.
+
+# Topic
+
+- Topic: {short_text(concept, 300)}
+- Why I need it: {short_text(reason or 'This background is needed for what I am studying.', 600)}
+{paper_lines}
+# How to teach
+
+- Teach interactively, one coherent idea at a time, and pause for my answers before moving on.
+- Diagnose misconceptions instead of immediately revealing answers.
+- This topic is not tied to a tracked course section.
+
+# Teaching preferences
+
+{chr(10).join(portable_teaching_lines(teaching_style))}
+
+{bridge_limitations_block()}
+
+Start the lesson now. Briefly tell me the route you will take, then begin with the first concept."""
+
+
+# -- Expiring in-memory launches ----------------------------------------------
+
+def take_expired_bridge_launches() -> list[dict[str, Any]]:
+    """Remove and return expired launches. Call with BRIDGE_LOCK held."""
+    current = bridge_clock()
+    expired = [item for item in BRIDGE_LAUNCHES.values() if current >= item["expires_at"]]
+    for item in expired:
+        BRIDGE_LAUNCHES.pop(item["id"], None)
+    return expired
+
+
+def purge_bridge_launches() -> None:
+    with BRIDGE_LOCK:
+        expired = take_expired_bridge_launches()
+    discard_bridge_launch_pdfs(expired)
+
+
+def schedule_bridge_launch_purge() -> None:
+    """Expire a launch (and delete its PDF) even if nothing polls Coursepath."""
+    timer = threading.Timer(BRIDGE_LAUNCH_TTL_SECONDS + 1, purge_bridge_launches)
+    timer.daemon = True
+    timer.start()
+
+
+def reserve_bridge_launch(launch_id: str) -> None:
+    """Hold a live-launch slot before any lesson PDF is made, or raise 429.
+
+    Launches still being prepared count toward the limit, so concurrent
+    requests cannot each make a PDF and then be turned away.
+    """
+    with BRIDGE_LOCK:
+        expired = take_expired_bridge_launches()
+        available = len(BRIDGE_LAUNCHES) + len(BRIDGE_RESERVED_LAUNCHES) < BRIDGE_MAX_LIVE_LAUNCHES
+        if available:
+            BRIDGE_RESERVED_LAUNCHES.add(launch_id)
+    discard_bridge_launch_pdfs(expired)
+    if not available:
+        raise BridgeError("Too many Coursepath launches are waiting. Try again shortly.", 429)
+
+
+def release_bridge_launch_reservation(launch_id: str) -> None:
+    with BRIDGE_LOCK:
+        BRIDGE_RESERVED_LAUNCHES.discard(launch_id)
+
+
+def register_bridge_launch(launch: dict[str, Any]) -> None:
+    """Turn a reservation into a live launch whose lifetime starts now."""
+    with BRIDGE_LOCK:
+        if launch["id"] not in BRIDGE_RESERVED_LAUNCHES:
+            # Revoking or re-pairing dropped the reservation while the PDF was made.
+            raise BridgeError(
+                "The extension pairing changed while this launch was being prepared. Start it again.", 409
+            )
+        BRIDGE_RESERVED_LAUNCHES.discard(launch["id"])
+        launch["expires_at"] = bridge_clock() + BRIDGE_LAUNCH_TTL_SECONDS
+        BRIDGE_LAUNCHES[launch["id"]] = launch
+
+
+# -- Generated launch PDFs ------------------------------------------------------
+#
+# Each launch with course pages gets its own bridge-<launch id>-*.pdf in the
+# handoff folder. It is deleted when the launch expires (on lookup, on the
+# per-launch expiry timer, or by the startup sweep after a restart), is dropped
+# by revoking or re-pairing, or fails to be created. A failed *report* keeps the
+# PDF until expiry because the extension can retry that claimed launch (for
+# example after its chat tab was closed) and fetch the PDF again. Imported
+# course and paper PDFs and the excerpts of prepared (legacy) handoffs are
+# never deleted: deletion requires the bridge-<12 hex>- name of the launch
+# itself, a regular file directly inside the handoff folder, and no prepared
+# handoff document that mentions the file.
+
+def handoff_documents_mention(name: str) -> bool:
+    """True when a prepared handoff document names ``name``, or the folder cannot be checked."""
+    try:
+        documents = list(HANDOFF_DIR.glob("*.md"))
+        return any(name in document.read_text(encoding="utf-8", errors="replace") for document in documents)
+    except OSError:
+        return True
+
+
+def remove_bridge_pdf_file(value: str | Path) -> bool:
+    """Delete one generated bridge PDF after every safety check; True if removed."""
+    candidate = Path(str(value))
+    if not BRIDGE_PDF_NAME_PATTERN.fullmatch(candidate.name):
+        return False
+    try:
+        path = confined_handoff_pdf(candidate)
+    except OSError:  # Outside the handoff folder, a symlink, or already gone.
+        return False
+    imported_roots = ((MATERIALS_DIR / "courses").resolve(), (MATERIALS_DIR / "papers").resolve())
+    if any(root in path.parents for root in imported_roots) or handoff_documents_mention(path.name):
+        return False
+    try:
+        path.unlink()
+    except OSError:
+        return False
+    return True
+
+
+def remove_launch_pdf(value: Any, launch_id: str) -> bool:
+    """Delete the PDF that ``launch_id`` generated, and only that PDF."""
+    if not value or not re.fullmatch(r"[0-9a-f]{32}", launch_id or ""):
+        return False
+    match = BRIDGE_PDF_NAME_PATTERN.fullmatch(Path(str(value)).name)
+    if not match or match.group(1) != launch_id[:12]:
+        return False
+    return remove_bridge_pdf_file(value)
+
+
+def discard_bridge_launch_pdfs(launches: list[dict[str, Any]]) -> None:
+    for launch in launches:
+        remove_launch_pdf(launch.get("pdf_path"), str(launch.get("id") or ""))
+
+
+def sweep_orphaned_bridge_pdfs(now: float | None = None) -> int:
+    """Delete launch PDFs orphaned when Coursepath stopped; returns how many.
+
+    Launches live in memory only, so after a restart no launch can serve these
+    files. Only files older than BRIDGE_PDF_ORPHAN_AGE_SECONDS are removed,
+    which spares live launches of another Coursepath process using the folder.
+    """
+    current = time.time() if now is None else now
+    removed = 0
+    try:
+        candidates = sorted(HANDOFF_DIR.glob("bridge-*.pdf"))
+    except OSError:
+        return 0
+    for candidate in candidates:
+        try:
+            if current - candidate.lstat().st_mtime < BRIDGE_PDF_ORPHAN_AGE_SECONDS:
+                continue
+        except OSError:
+            continue
+        removed += remove_bridge_pdf_file(candidate)
+    return removed
+
+
+def public_bridge_launch(launch: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": launch["id"],
+        "provider": launch["provider"],
+        "title": launch["title"],
+        "purpose": launch["purpose"],
+        "topic": launch["topic"],
+        "topic_key": launch["topic_key"],
+        "status": launch["status"],
+        "created_by": launch["created_by"],
+        "has_pdf": bool(launch.get("pdf_path")),
+        "expires_in": max(0, int(launch["expires_at"] - bridge_clock())),
+    }
+
+
+def create_bridge_launch(payload: dict[str, Any], created_by: str) -> dict[str, Any]:
+    """Queue a fresh-chat launch for the extension. This never changes progress.
+
+    Everything is validated first, then a live-launch slot is reserved, and
+    only then is the lesson PDF made. If the launch cannot be registered, the
+    PDF it made is deleted.
+    """
+    provider = str(payload.get("provider") or "")
+    if provider not in BRIDGE_PROVIDERS:
+        raise ValueError("Provider must be chatgpt or claude")
+    state = read_state()
+    topic, topic_key = normalize_bridge_topic(state, payload.get("topic"))
+    study_context: dict[str, Any] | None = None
+    if payload.get("study_context") is not None:
+        if topic["kind"] != "sections":
+            raise ValueError("study_context is only accepted when launching course sections")
+        study_context = validate_bridge_study_context(payload["study_context"])
+    style_value = payload.get("teaching_style") if isinstance(payload.get("teaching_style"), dict) else None
+    include_review = payload.get("include_review", True) is not False
+    launch_id = uuid.uuid4().hex
+    course_id: str | None = None
+    section_ids: list[str] = []
+    selected: list[dict[str, Any]] = []
+    concept, concept_paper, reason = "", None, str(payload.get("reason") or "")
+
+    if topic["kind"] == "sections":
+        course_id, section_ids = topic["course_id"], list(topic["section_ids"])
+    elif topic["kind"] == "thread":
+        chat_thread = find_thread(state, topic["thread_id"])
+        style_value = style_value or chat_thread.get("teaching_style")
+        if chat_thread.get("course_id") and chat_thread.get("assigned_section_ids"):
+            course_id = str(chat_thread["course_id"])
+            section_ids = [str(item) for item in chat_thread["assigned_section_ids"]]
+        else:
+            concept = str(chat_thread.get("title") or "Study topic")
+            concept_paper = chat_thread.get("paper_id")
+    else:
+        concept, concept_paper = topic["concept"], topic.get("paper_id")
+    style = normalize_teaching_style(style_value) if style_value else default_teaching_style()
+
+    pdf_error = ""
+    pdf_name = ""
+    page_label = ""
+    start = end = 0
+    if course_id:
+        course = find_course(state, course_id)
+        wanted = set(section_ids)
+        selected = [section for section in course["sections"] if section["id"] in wanted]
+        if len(selected) != len(wanted):
+            raise ValueError("One or more assigned sections do not exist")
+        prompt = bridge_sections_prompt(state, course, selected, style, include_review, study_context)
+        start = min(int(section["start_page"]) for section in selected)
+        end = max(int(section["end_page"]) for section in selected)
+        page_label = f"PDF pages {start}–{end}"
+    else:
+        prompt = bridge_concept_prompt(state, concept, concept_paper, reason, style)
+
+    reserve_bridge_launch(launch_id)  # Raises 429 before any PDF exists.
+    pdf_path: Path | None = None
+    try:
+        if course_id:
+            # The course ID comes from state; keep it a plain file-name segment
+            # for the handoff folder and the download header.
+            file_label = slugify(str(course_id), "course")[:80]
+            try:
+                pdf_path, start, end = splice_study_pdf(
+                    course, selected, HANDOFF_DIR / f"bridge-{launch_id[:12]}-{file_label}-pages-{start}-{end}.pdf"
+                )
+                page_label = f"PDF pages {start}–{end}"
+                pdf_name = f"coursepath-{file_label}-pages-{start}-{end}.pdf"
+            except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
+                pdf_error = short_text(error, 300) or "The lesson PDF could not be prepared"
+        launch = {
+            "id": launch_id,
+            "provider": provider,
+            "topic": topic,
+            "topic_key": topic_key,
+            "title": str(payload.get("title") or "").strip()[:200] or bridge_topic_label(state, topic),
+            "purpose": str(payload.get("purpose") or "").strip()[:500],
+            "course_id": course_id,
+            "section_ids": section_ids,
+            "prompt": prompt,
+            "pdf_path": str(pdf_path) if pdf_path else None,
+            "pdf_name": pdf_name,
+            "pdf_page_label": page_label,
+            "pdf_error": pdf_error,
+            "status": "pending",
+            "created_by": created_by,
+            "claim_sha256": None,
+            "result": None,
+            "created_at": now_iso(),
+            "expires_at": None,  # Set by register_bridge_launch().
+        }
+        register_bridge_launch(launch)
+    except BaseException:
+        release_bridge_launch_reservation(launch_id)
+        if pdf_path is not None:
+            remove_launch_pdf(pdf_path, launch_id)
+        raise
+    schedule_bridge_launch_purge()
+    return public_bridge_launch(launch)
+
+
+def live_bridge_launch(launch_id: str, claim: str | None = None) -> dict[str, Any]:
+    """Return a live launch; when ``claim`` is given it must match the launch's claim token.
+
+    An expired launch is removed here and its lesson PDF deleted.
+    """
+    with BRIDGE_LOCK:
+        launch = BRIDGE_LAUNCHES.get(launch_id)
+        if launch is None:
+            raise BridgeError("This launch is unknown or has expired", 404)
+        if bridge_clock() < launch["expires_at"]:
+            if claim is not None:
+                stored = launch.get("claim_sha256")
+                if not stored or not constant_time_equal(bridge_digest(claim), stored):
+                    raise BridgeError("This launch has not been claimed by this request", 403)
+            return launch
+        BRIDGE_LAUNCHES.pop(launch_id, None)
+    discard_bridge_launch_pdfs([launch])
+    raise BridgeError("This launch has expired. Start it again from Coursepath.", 410)
+
+
+def mark_unstarted_sections_studying(
+    state: dict[str, Any], course_id: str | None, section_ids: list[str]
+) -> list[str]:
+    """Move the targeted sections that are still unstarted to studying.
+
+    Operates on state from mutate_state(). Never sets covered or mastered and
+    never touches a section that already has progress; returns the changed IDs.
+    """
+    course = next((item for item in state["courses"] if item["id"] == course_id), None) if course_id else None
+    if course is None:
+        return []
+    wanted = {str(item) for item in section_ids}
+    stamp = now_iso()
+    changed = []
+    for section in course["sections"]:
+        if section["id"] in wanted and section.get("status") == "unstarted":
+            section["status"] = "studying"
+            section["updated_at"] = stamp
+            changed.append(section["id"])
+    return changed
+
+
+def claim_bridge_launch(launch_id: str) -> dict[str, Any]:
+    """Give one extension request the launch. Claiming never changes progress."""
+    with BRIDGE_LOCK:
+        launch = live_bridge_launch(launch_id)
+        if launch.get("claim_sha256"):
+            raise BridgeError("This launch was already claimed", 409)
+        claim = secrets.token_urlsafe(32)
+        launch["claim_sha256"] = bridge_digest(claim)
+        launch["status"] = "claimed"
+        launch["claimed_at"] = now_iso()
+        public = public_bridge_launch(launch)
+    return {"launch": public, "claim_token": claim}
+
+
+def bridge_launch_data(launch_id: str, claim: str) -> dict[str, Any]:
+    launch = live_bridge_launch(launch_id, claim)
+    return {
+        **public_bridge_launch(launch),
+        "open_url": BRIDGE_NEW_CHAT_URLS[launch["provider"]],
+        "prompt": launch["prompt"],
+        "char_count": len(launch["prompt"]),
+        "pdf_name": launch["pdf_name"],
+        "pdf_page_label": launch["pdf_page_label"],
+        "pdf_error": launch["pdf_error"],
+    }
+
+
+def confined_handoff_pdf(value: str | Path) -> Path:
+    """Resolve a PDF that sits directly inside the handoff directory, or raise."""
+    base = HANDOFF_DIR.resolve()
+    raw = Path(value)
+    candidate = raw if raw.is_absolute() else base / raw
+    if candidate.suffix.lower() != ".pdf" or candidate.is_symlink():
+        raise PermissionError("That file is outside the Coursepath handoff folder")
+    resolved = candidate.resolve()
+    if resolved.parent != base:
+        raise PermissionError("That file is outside the Coursepath handoff folder")
+    if not resolved.is_file():
+        raise FileNotFoundError("The lesson PDF is no longer available")
+    return resolved
+
+
+def bridge_launch_pdf(launch_id: str, claim: str) -> tuple[Path, str]:
+    launch = live_bridge_launch(launch_id, claim)
+    if not launch.get("pdf_path"):
+        raise BridgeError(launch.get("pdf_error") or "This launch has no lesson PDF", 404)
+    return confined_handoff_pdf(launch["pdf_path"]), launch["pdf_name"]
+
+
+def reveal_bridge_launch_pdf(launch_id: str, claim: str) -> None:
+    path, _ = bridge_launch_pdf(launch_id, claim)
+    if sys.platform != "darwin":
+        raise BridgeError("Revealing files is only available on macOS", 400)
+    subprocess.run(
+        ["/usr/bin/open", "-R", str(path)],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=10,
+    )
+
+
+def report_bridge_launch_result(launch_id: str, claim: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Record what happened in the browser.
+
+    Only a successful report that carries the new provider conversation URL
+    changes progress: in the same state transaction that links the
+    conversation, the launch's targeted sections that are still unstarted
+    become studying. A failed, canceled, or expired launch changes nothing,
+    and no report ever sets covered or mastered.
+    """
+    launch = live_bridge_launch(launch_id, claim)
+    ok = payload.get("ok") is True
+    conversation, created = None, False
+    studying: list[str] = []
+    if ok and payload.get("url"):
+        detected, canonical = canonical_conversation_url(payload["url"], launch["provider"])
+        with mutate_state() as mutation:
+            conversation, created = link_bridge_conversation(
+                mutation.state,
+                launch["topic"],
+                detected,
+                canonical,
+                title=str(payload.get("title") or launch["title"]),
+                purpose=launch["purpose"],
+                source="auto",
+                launch_id=launch["id"],
+            )
+            studying = mark_unstarted_sections_studying(
+                mutation.state, launch.get("course_id"), launch.get("section_ids") or []
+            )
+    with BRIDGE_LOCK:
+        launch["status"] = "completed" if ok else "failed"
+        launch["result"] = {
+            "ok": ok,
+            "error": short_text(payload.get("error"), 300) if not ok else "",
+            "reported_at": now_iso(),
+        }
+        public = public_bridge_launch(launch)
+    return {
+        "launch": public,
+        "conversation": conversation,
+        "created": created,
+        # Sections this report moved from unstarted to studying (often none).
+        "studying_section_ids": studying,
+    }
+
+
+def bridge_status(auth: dict[str, Any]) -> dict[str, Any]:
+    purge_bridge_launches()
+    with BRIDGE_LOCK:
+        pending = [
+            public_bridge_launch(item) for item in BRIDGE_LAUNCHES.values() if item["status"] == "pending"
+        ]
+    return {
+        "paired": True,
+        "origin": auth["origin"],
+        "runtime_version": RUNTIME_VERSION,
+        "pending_launches": pending,
+    }
 
 
 class CoursepathHandler(BaseHTTPRequestHandler):
@@ -1918,9 +3149,20 @@ class CoursepathHandler(BaseHTTPRequestHandler):
         body = self.read_body()
         return json.loads(body.decode("utf-8")) if body else {}
 
+    def end_headers(self) -> None:
+        origin = getattr(self, "bridge_cors_origin", None)
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+        super().end_headers()
+
+    def valid_local_host(self) -> bool:
+        """Reject DNS-rebinding requests whose Host is not this loopback server."""
+        match = LOCAL_HOST_PATTERN.fullmatch(self.headers.get("Host", "").strip())
+        return bool(match) and int(match.group(2)) == self.server.server_address[1]
+
     def trusted_mutation_request(self) -> bool:
-        host = urllib.parse.urlparse(f"//{self.headers.get('Host', '')}")
-        if host.hostname not in {"127.0.0.1", "localhost"} or host.port != self.server.server_address[1]:
+        if not self.valid_local_host():
             return False
         origin = self.headers.get("Origin")
         if origin and origin != "null":
@@ -1947,6 +3189,16 @@ class CoursepathHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        self.bridge_cors_origin = None
+        if not self.valid_local_host():
+            self.send_error_json("Coursepath rejected an unexpected Host header", 403)
+            return
+        if path == "/api/bridge" or path.startswith("/api/bridge/"):
+            self.handle_bridge("GET", path)
+            return
+        if path.startswith("/api/") and self.headers.get("Sec-Fetch-Site") == "cross-site":
+            self.send_error_json("Coursepath rejected a cross-site request", 403)
+            return
         try:
             if path == "/api/health":
                 self.send_json({"ok": True, "root": str(ROOT), "runtime_version": RUNTIME_VERSION})
@@ -1975,9 +3227,16 @@ class CoursepathHandler(BaseHTTPRequestHandler):
             match = re.fullmatch(r"/api/handoffs/([^/]+\.pdf)", path)
             if match:
                 filename = urllib.parse.unquote(match.group(1))
-                candidate = (HANDOFF_DIR / filename).resolve()
-                if HANDOFF_DIR.resolve() not in candidate.parents:
+                if "/" in filename or "\\" in filename:
                     self.send_error(HTTPStatus.FORBIDDEN)
+                    return
+                try:
+                    candidate = confined_handoff_pdf(filename)
+                except PermissionError:
+                    self.send_error(HTTPStatus.FORBIDDEN)
+                    return
+                except FileNotFoundError:
+                    self.send_error(HTTPStatus.NOT_FOUND)
                     return
                 self.serve_file(candidate)
                 return
@@ -2000,6 +3259,10 @@ class CoursepathHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
+        self.bridge_cors_origin = None
+        if path == "/api/bridge" or path.startswith("/api/bridge/"):
+            self.handle_bridge("POST", path)
+            return
         try:
             if not self.trusted_mutation_request():
                 self.send_error_json("Coursepath rejected a cross-site request", 403)
@@ -2036,7 +3299,7 @@ class CoursepathHandler(BaseHTTPRequestHandler):
                     int(payload.get("pages", 10)),
                     bool(payload.get("include_review", True)),
                     [str(item) for item in payload.get("section_ids", [])],
-                    payload.get("study_context") if isinstance(payload.get("study_context"), dict) else None,
+                    paper_study_context(payload.get("study_context")),
                 )
                 self.send_json(result, 201)
                 return
@@ -2138,17 +3401,219 @@ class CoursepathHandler(BaseHTTPRequestHandler):
             self.send_error(HTTPStatus.NOT_FOUND)
         except KeyError as error:
             self.send_error_json(str(error), 404)
+        except StaleStateError as error:
+            self.send_error_json(str(error), 409)
         except (ValueError, RuntimeError, subprocess.CalledProcessError, json.JSONDecodeError) as error:
             detail = str(error)
             if isinstance(error, subprocess.CalledProcessError):
                 detail = error.stderr.strip() or "PDF processing failed"
             self.send_error_json(detail, 400)
 
+    # -- Bridge routes -------------------------------------------------------
+
+    def do_OPTIONS(self) -> None:
+        self.bridge_cors_origin = None
+        path = urllib.parse.urlparse(self.path).path
+        origin = self.headers.get("Origin") or ""
+        allowed = (
+            path.startswith("/api/bridge/")
+            and self.valid_local_host()
+            and bool(EXTENSION_ORIGIN_PATTERN.fullmatch(origin))
+        )
+        if allowed and path != "/api/bridge/pair":
+            auth = read_bridge_auth()
+            allowed = auth is not None and constant_time_equal(origin, auth["origin"])
+        if not allowed:
+            self.send_error_json("Coursepath rejected this request", 403)
+            return
+        self.bridge_cors_origin = origin
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self.send_header("Access-Control-Allow-Methods", "GET, POST")
+        self.send_header(
+            "Access-Control-Allow-Headers",
+            f"Authorization, Content-Type, {BRIDGE_CLAIM_HEADER}, {BRIDGE_ORIGIN_HEADER}",
+        )
+        self.send_header("Access-Control-Max-Age", "600")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def read_bridge_json(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        if length < 0 or length > BRIDGE_MAX_BODY_BYTES:
+            raise BridgeError("The request body is too large", 413)
+        body = self.rfile.read(length) if length else b""
+        payload = json.loads(body.decode("utf-8")) if body else {}
+        if not isinstance(payload, dict):
+            raise ValueError("The request body must be a JSON object")
+        return payload
+
+    def bridge_is_extension_request(self) -> bool:
+        origin = self.headers.get("Origin") or ""
+        return (
+            origin.startswith("chrome-extension://")
+            or bool(self.headers.get("Authorization"))
+            or bool(self.headers.get(BRIDGE_ORIGIN_HEADER))
+        )
+
+    def require_bridge_app(self) -> None:
+        """The Coursepath app itself (same-origin page), never the extension."""
+        if self.bridge_is_extension_request() or not self.trusted_mutation_request():
+            raise BridgeError("Only the Coursepath app can do that", 403)
+
+    def require_bridge_extension(self) -> dict[str, Any]:
+        auth = authenticate_bridge_extension(
+            self.headers.get("Origin"),
+            self.headers.get("Authorization"),
+            self.headers.get(BRIDGE_ORIGIN_HEADER),
+        )
+        self.bridge_cors_origin = auth["origin"]
+        # Every authenticated request (including the extension's 30-second
+        # status poll) doubles as its heartbeat for the Accounts screen.
+        note_bridge_activity(auth["origin"])
+        return auth
+
+    def require_bridge_either(self) -> str:
+        if self.bridge_is_extension_request():
+            self.require_bridge_extension()
+            return "extension"
+        self.require_bridge_app()
+        return "app"
+
+    def bridge_claim(self) -> str:
+        claim = self.headers.get(BRIDGE_CLAIM_HEADER) or ""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", claim):
+            raise BridgeError("This launch has not been claimed by this request", 403)
+        return claim
+
+    def send_bridge_pdf(self, path: Path, download_name: str) -> None:
+        content = path.read_bytes()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "application/pdf")
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Content-Disposition", f'attachment; filename="{download_name}"')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(content)
+
+    def handle_bridge(self, method: str, path: str) -> None:
+        try:
+            if not self.valid_local_host():
+                raise BridgeError("Coursepath rejected an unexpected Host header", 403)
+            if self.client_address[0] not in {"127.0.0.1", "::1"}:
+                raise BridgeError("The Coursepath bridge only accepts local requests", 403)
+            route = path.removeprefix("/api/bridge")
+
+            # App-only pairing management.
+            if method == "GET" and route == "/pairing":
+                self.require_bridge_app()
+                self.send_json(bridge_pairing_status())
+                return
+            if method == "POST" and route == "/pairing/code":
+                self.require_bridge_app()
+                self.send_json(create_bridge_pairing_code(), 201)
+                return
+            if method == "POST" and route == "/pairing/code/revoke":
+                self.require_bridge_app()
+                revoke_bridge_pairing_code()
+                self.send_json(bridge_pairing_status())
+                return
+            if method == "POST" and route == "/pairing/revoke":
+                self.require_bridge_app()
+                revoke_bridge_pairing()
+                self.send_json(bridge_pairing_status())
+                return
+
+            # Extension pairing exchange: valid extension Origin plus the one-time code.
+            if method == "POST" and route == "/pair":
+                origin = self.headers.get("Origin") or ""
+                if not EXTENSION_ORIGIN_PATTERN.fullmatch(origin):
+                    raise BridgeError("Pairing is only available to the Coursepath Chrome extension", 403)
+                self.bridge_cors_origin = origin
+                payload = self.read_bridge_json()
+                self.send_json(exchange_bridge_pairing_code(payload.get("code"), origin), 201)
+                return
+
+            if method == "GET" and route == "/status":
+                self.send_json(bridge_status(self.require_bridge_extension()))
+                return
+            if method == "GET" and route == "/topics":
+                self.require_bridge_extension()
+                self.send_json(bridge_topics())
+                return
+            if method == "POST" and route == "/launches":
+                created_by = self.require_bridge_either()
+                self.send_json({"launch": create_bridge_launch(self.read_bridge_json(), created_by)}, 201)
+                return
+            match = re.fullmatch(r"/launches/([0-9a-f]{32})/(claim|data|pdf|reveal|result)", route)
+            if match:
+                launch_id, action = match.groups()
+                expected_method = "GET" if action in {"data", "pdf"} else "POST"
+                if method != expected_method:
+                    raise BridgeError("Method not allowed", 405)
+                self.require_bridge_extension()
+                if action == "claim":
+                    self.send_json(claim_bridge_launch(launch_id), 201)
+                elif action == "data":
+                    self.send_json(bridge_launch_data(launch_id, self.bridge_claim()))
+                elif action == "pdf":
+                    pdf_path, download_name = bridge_launch_pdf(launch_id, self.bridge_claim())
+                    self.send_bridge_pdf(pdf_path, download_name)
+                elif action == "reveal":
+                    reveal_bridge_launch_pdf(launch_id, self.bridge_claim())
+                    self.send_json({"revealed": True})
+                else:
+                    claim = self.bridge_claim()
+                    self.send_json(report_bridge_launch_result(launch_id, claim, self.read_bridge_json()))
+                return
+            if method == "POST" and route == "/conversations":
+                self.require_bridge_either()
+                payload = self.read_bridge_json()
+                provider = str(payload["provider"]) if payload.get("provider") else None
+                conversation, created = add_bridge_conversation(
+                    payload.get("topic"),
+                    payload.get("url"),
+                    provider=provider,
+                    title=str(payload.get("title") or ""),
+                    purpose=str(payload.get("purpose") or ""),
+                    source="manual",
+                )
+                self.send_json({"conversation": conversation, "created": created}, 201 if created else 200)
+                return
+            match = re.fullmatch(r"/conversations/(bc-[0-9a-f]{12})(/unlink)?", route)
+            if match and method == "POST":
+                self.require_bridge_either()
+                if match.group(2):
+                    self.send_json({"conversation": unlink_bridge_conversation(match.group(1)), "unlinked": True})
+                else:
+                    self.send_json({
+                        "conversation": update_bridge_conversation(match.group(1), self.read_bridge_json())
+                    })
+                return
+            raise BridgeError("Unknown bridge route", 404)
+        except BridgeError as error:
+            self.send_error_json(str(error), error.status)
+        except StaleStateError as error:
+            self.send_error_json(str(error), 409)
+        except PermissionError as error:
+            self.send_error_json(str(error), 403)
+        except (KeyError, FileNotFoundError) as error:
+            self.send_error_json(str(error).strip("'\""), 404)
+        except (ValueError, RuntimeError, subprocess.SubprocessError, json.JSONDecodeError) as error:
+            self.send_error_json(str(error) or "Invalid bridge request", 400)
+
 
 def serve(host: str, port: int, should_open: bool) -> None:
     ensure_layout()
     create_daily_state_backup()
     recover_interrupted_threads()
+    # Launches live in memory, so lesson PDFs left by an earlier run can never
+    # be served again. Sweep now, and once more when the youngest possible
+    # leftover is old enough to be swept.
+    sweep_orphaned_bridge_pdfs()
+    later_sweep = threading.Timer(BRIDGE_PDF_ORPHAN_AGE_SECONDS + 1, sweep_orphaned_bridge_pdfs)
+    later_sweep.daemon = True
+    later_sweep.start()
     server = ThreadingHTTPServer((host, port), CoursepathHandler)
     url = f"http://{host}:{server.server_address[1]}"
     print(f"Coursepath is running at {url}")
