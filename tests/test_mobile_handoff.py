@@ -89,7 +89,7 @@ class MobileHandoffTests(unittest.TestCase):
         self.assertLessEqual(handoff["char_count"], 11_500)
         self.assertLessEqual(len(handoff["open_url"]), 13_100)
 
-    def test_initial_study_handoff_contains_pdf_attachment_and_teaching_depth(self):
+    def test_initial_study_handoff_is_concise_and_contains_the_assignment(self):
         excerpt = tracker.HANDOFF_DIR / "lesson.pdf"
         with mock.patch.object(tracker, "splice_study_pdf", return_value=(excerpt, 1, 5)):
             result = tracker.prepare_study_handoff(
@@ -99,11 +99,13 @@ class MobileHandoffTests(unittest.TestCase):
                 section_ids=[self.section_id],
             )
         portable = result["portable_prompt"]
-        self.assertIn("PDF excerpt attached", portable)
+        self.assertIn("attached PDF excerpt", portable)
         self.assertNotIn("Lecture source page", portable)
-        self.assertIn("Teaching depth:", portable)
-        self.assertIn("Resume in depth", portable)
-        self.assertIn("Current Coursepath status: In progress", portable)
+        self.assertIn("Goal: Learn every assigned concept at full course depth", portable)
+        self.assertIn("status: In progress", portable)
+        self.assertNotIn("Teaching depth:", portable)
+        self.assertNotIn("Important limitations", portable)
+        self.assertNotIn("No prior Coursepath session", portable)
         self.assertNotIn("/Users/", portable)
         self.assertNotIn("AGENTS.md", portable)
         self.assertEqual(result["excerpt_pdf_path"], str(excerpt.resolve()))
@@ -125,10 +127,10 @@ class MobileHandoffTests(unittest.TestCase):
             portable = tracker.prepare_study_handoff(
                 "cs-test", target_pages=5, section_ids=[self.section_id]
             )["portable_prompt"]
-        self.assertIn("# Recorded Coursepath progress elsewhere in this course", portable)
+        self.assertIn("# Prior course progress", portable)
         self.assertIn("Skimmed (encountered; understanding not yet confirmed): Lecture 0 Foundations", portable)
-        self.assertIn("build on it after a quick recall check", portable)
-        self.assertIn("This does not mean I am new to the course", portable)
+        self.assertIn("Treat Skimmed material as prior exposure", portable)
+        self.assertNotIn("No prior Coursepath session", portable)
 
     def test_study_depth_uses_mastered_material_as_a_base(self):
         section = {"status": "mastered"}
@@ -164,7 +166,7 @@ class MobileHandoffTests(unittest.TestCase):
         portable = result["portable_prompt"]
         self.assertIn("Target paper: A Test Paper", portable)
         self.assertIn("Priority: required", portable)
-        self.assertIn("teach to durable working understanding", portable)
+        self.assertIn("Priority: required", portable)
         self.assertIn("invariants, correctness", portable)
 
     def test_claude_handoff_opens_in_default_browser(self):

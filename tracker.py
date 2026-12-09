@@ -64,15 +64,15 @@ STATUS_LABELS = {
     "mastered": "Done",
 }
 # Must equal CFBundleVersion in macos/Info.plist; bump both together when packaging.
-RUNTIME_VERSION = 38
+RUNTIME_VERSION = 39
 
 TEACHING_FEATURES = {
     "lesson_roadmap": "At the beginning of each lesson, make a roadmap/list of topics you will teach and in which order.",
-    "foundations": "Teach from the conceptual basics upward so nothing feels like a leap. Briefly review relevant material Coursepath shows the learner has already skimmed or completed, then use it as the base for what comes next.",
+    "foundations": "Teach from conceptual basics, but build on material Coursepath marks Skimmed or Done after a quick check.",
     "interactive_mcq": "Use interactive multiple-choice checks that Coursepath can render as clickable choices.",
     "frequent_checks": "Insert comprehension checks frequently, using multiple-choice unless the learner explicitly requests open-ended questions.",
     "diagrams": "Create diagrams (e.g. Mermaid, SVG) to explain things that would benefit from a diagram or visual.",
-    "python_examples": "When relevant, include Python examples along the way. Show both the code and its output, and ask me to predict or analyze what code will do before revealing the result when that would help me learn.",
+    "python_examples": "When relevant, show Python examples and outputs, and ask me to predict or analyze code.",
     "analogies": "Use analogies sometimes to explain concepts.",
     "section_checks": "End each substantial section with a few questions that test the learner's level of understanding.",
 }
@@ -82,6 +82,13 @@ TEACHING_DEPTHS = {
     "prerequisite": "Teach to prerequisite depth: build a durable foundation that is sufficient for later courses. Cover the core concepts, notation, and standard applications, but do not add exhaustive course or problem-set depth. This controls depth, not topic selection; do not narrow the assigned material to only what appears in a particular later course.",
     "full-course": "Teach to full course depth. Cover every concept in the assigned material at the level expected of a strong student who completed the course, including important derivations, assumptions, connections, and representative problem solving. Do not skip concepts for the sake of speed.",
     "intensive-mastery": "Teach at intensive depth. Go to the full rigor and depth supported by the course, including derivations or proofs, subtle assumptions, edge cases, difficult applications, and challenging problems. Revisit weak points and require repeated retrieval and application before treating the material as done.",
+}
+
+LEARNING_GOALS = {
+    "main-ideas": "Learn the main ideas, intuition, and essential vocabulary efficiently.",
+    "prerequisite": "Build a durable foundation for later courses: core concepts, notation, and standard applications without exhaustive course intensity.",
+    "full-course": "Learn every assigned concept at full course depth, including key derivations, assumptions, connections, and representative problems.",
+    "intensive-mastery": "Learn the material at maximum rigor and depth, including proofs or derivations, edge cases, difficult applications, and repeated practice.",
 }
 
 
@@ -958,15 +965,20 @@ PORTABLE_TEACHING_FEATURES = {
 }
 
 
-def portable_teaching_lines(value: Any) -> list[str]:
+def portable_teaching_lines(value: Any, include_depth: bool = True) -> list[str]:
     """Teaching preferences phrased for a web chat that cannot run Coursepath."""
     style = normalize_teaching_style(value)
-    lines = [f"- Learning depth: {TEACHING_DEPTHS[style['depth']]}"]
-    lines.extend([
-        f"- {PORTABLE_TEACHING_FEATURES[feature]}"
-        for feature, enabled in style["features"].items()
-        if enabled
-    ])
+    lines = [f"- Learning depth: {TEACHING_DEPTHS[style['depth']]}" ] if include_depth else []
+    features = style["features"]
+    for feature, enabled in features.items():
+        if not enabled or feature == "frequent_checks":
+            continue
+        if feature == "interactive_mcq" and features.get("frequent_checks"):
+            lines.append("- Use frequent clickable multiple-choice checks that reveal whether my answer is correct and explain why.")
+        else:
+            lines.append(f"- {PORTABLE_TEACHING_FEATURES[feature]}")
+    if features.get("frequent_checks") and not features.get("interactive_mcq"):
+        lines.append("- Insert short open-ended comprehension checks frequently, not only at the end.")
     if style.get("custom"):
         lines.append(f"- {portable_message_text(style['custom'])}")
     return lines or ["- Use a clear, interactive teaching style and check my understanding."]
@@ -1683,71 +1695,54 @@ def build_portable_study_packet(
     include_review: bool,
     study_context: dict[str, Any] | None = None,
     extra_context: str = "",
+    learning_goal: str | None = None,
 ) -> str:
     """Build a self-contained prompt that works outside the local Coursepath app."""
     context = study_context if isinstance(study_context, dict) else {}
     priority = str(context.get("priority") or "").lower()
-    paper_depth = {
-        "required": "Required for the target paper: teach to durable working understanding and application, not just recognition.",
-        "helpful": "Helpful for the target paper: establish a functional understanding of the named concepts, then go deeper where my answers expose a gap.",
-        "optional": "Optional enrichment for the target paper: give a concise conceptual treatment unless I ask to go deeper.",
-    }.get(priority)
     assignments = "\n".join(
-        f"- `{section['id']}` — {section['title']} (PDF pages {section['start_page']}–{section['end_page']})\n"
-        f"  - Current Coursepath status: {status_label(section.get('status'))}\n"
-        f"  - Teaching depth: {paper_depth or section_teaching_depth(section)}"
-        # With a paper priority, the section's own progress still shapes the lesson.
-        + (f"\n  - Progress-aware handling: {section_teaching_depth(section)}" if paper_depth else "")
+        f"- `{section['id']}` — {section['title']} (PDF pages {section['start_page']}–{section['end_page']}); "
+        f"status: {status_label(section.get('status'))}"
         for section in selected
     )
     recent_lines = "\n".join(
         f"- {portable_message_text(session.get('summary') or 'Prior Coursepath session')}"
         for session in recent_sessions
-    ) or (
-        "- No prior Coursepath session summaries are recorded. This does not mean I am new to the "
-        "course; use the recorded section progress elsewhere in this prompt as my learning baseline."
     )
+    recent_context = f"\n# Recent sessions\n\n{recent_lines}\n" if recent_lines else ""
     review_instruction = (
-        "Begin with a short retrieval review based on the progress summaries, then calibrate the lesson "
-        "to what I actually remember."
-        if include_review
-        else "Skip the opening retrieval review unless a prerequisite gap becomes apparent."
+        "- Briefly check what I remember from the recorded progress before adding new material.\n"
+        if include_review and (recent_lines or extra_context.strip())
+        else ""
     )
     paper_context = ""
     if context:
         concepts = context.get("concepts") if isinstance(context.get("concepts"), list) else []
         concept_line = ", ".join(portable_message_text(item) for item in concepts if str(item).strip())
         paper_context = f"""
-# Why this material was assigned
+# Paper context
 
 - Target paper: {portable_message_text(context.get('paper_title') or 'Research paper')}
-- Priority: {portable_message_text(priority or 'unspecified')}
-- Reason: {portable_message_text(context.get('reason') or 'This material supports understanding of the paper.')}
-- Concepts to emphasize: {concept_line or 'Use the assigned section title and source material to determine the central concepts.'}
+- Priority: {portable_message_text(priority or 'unspecified')}; reason: {portable_message_text(context.get('reason') or 'This material supports understanding of the paper.')}
+- Emphasize: {concept_line or 'the concepts most relevant to the paper'}
 """
-    extra_block = f"\n{extra_context.strip()}" if extra_context.strip() else ""
-    return f"""Teach me the assigned course material using the PDF excerpt attached to this message.
+    extra_block = f"\n{extra_context.strip()}\n" if extra_context.strip() else ""
+    goal = learning_goal or LEARNING_GOALS["full-course"]
+    return f"""Teach the attached PDF excerpt.
 
-# Course and goal
+# Assignment
 
 - Course: {portable_message_text(course.get('code'))} — {portable_message_text(course.get('name'))}
-- Goal: understand the assigned material well enough to explain it, reason with it, and apply it—not merely recognize that I have seen it.
-- {review_instruction}
-- Teach interactively in coherent pieces and pause for my answers before moving on.
-- Diagnose misconceptions instead of immediately revealing answers.
-- Treat the attached PDF excerpt as the source material. Preserve important notation, diagrams, and distinctions, but organize the teaching rather than reciting it page by page.
-- This handoff is meant to make mobile/on-the-go study useful. Prioritize the core ideas and intuition; it is fine if this chat does not cover every detail in the excerpt.
-
-# Assigned material and teaching depth
+- Goal: {goal}
+- Material:
 
 {assignments}
-{paper_context}{extra_block}
+{paper_context}{extra_block}{recent_context}
+# Lesson behavior
 
-# Recent learning context
-
-{recent_lines}
-
-Start the lesson now. Briefly tell me the route you will take, then begin with the retrieval review or first concept as directed above."""
+- Use the PDF as the source, but organize the ideas instead of reciting pages.
+- Teach one coherent piece at a time, pause for my answers, and diagnose misconceptions.
+{review_instruction}Start now."""
 
 
 def prepare_study_handoff(
@@ -1794,11 +1789,7 @@ def prepare_study_handoff(
         recent_sessions,
         include_review,
         study_context,
-        extra_context=(
-            recorded_course_progress_block(state, course, selected)
-            + "\n\n"
-            + bridge_limitations_block()
-        ),
+        extra_context=recorded_course_progress_block(state, course, selected),
     )
     prompt = (
         f"Start the prepared Coursepath study session in `{handoff_path.resolve()}`. "
@@ -2628,11 +2619,11 @@ def recorded_course_progress_block(
     state: dict[str, Any], course: dict[str, Any], selected: list[dict[str, Any]]
 ) -> str:
     progress = verified_progress_lines(state, course, {section["id"] for section in selected})
+    if progress == ["- No other sections in this course have recorded progress yet."]:
+        return ""
     return (
-        "# Recorded Coursepath progress elsewhere in this course\n\n"
-        "These statuses come from Coursepath's records; a section is described as demonstrated only when "
-        "Coursepath holds understanding evidence for it. Treat Done material as established background "
-        "after a brief check; treat Skimmed material as prior exposure and build on it after a quick recall check.\n\n"
+        "# Prior course progress\n\n"
+        "Use Done material as background after a quick check. Treat Skimmed material as prior exposure.\n\n"
         + "\n".join(progress)
     )
 
@@ -2659,15 +2650,20 @@ def bridge_sections_prompt(
         if session.get("course_id") == course["id"]
     ][-3:]
     portable_sections = [{**section, "title": short_text(section["title"], 200)} for section in selected]
-    extra = (
-        recorded_course_progress_block(state, course, selected)
-        + "\n\n# Teaching preferences\n\n"
-        + "\n".join(portable_teaching_lines(teaching_style))
-        + "\n\n"
-        + bridge_limitations_block()
+    progress = recorded_course_progress_block(state, course, selected)
+    preferences = "# Teaching preferences\n\n" + "\n".join(
+        portable_teaching_lines(teaching_style, include_depth=False)
     )
+    extra = "\n\n".join(part for part in (progress, preferences) if part)
+    style = normalize_teaching_style(teaching_style)
     return build_portable_study_packet(
-        course, portable_sections, recent, include_review, study_context=study_context, extra_context=extra
+        course,
+        portable_sections,
+        recent,
+        include_review,
+        study_context=study_context,
+        extra_context=extra,
+        learning_goal=LEARNING_GOALS[style["depth"]],
     )
 
 

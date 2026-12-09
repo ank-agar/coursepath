@@ -485,7 +485,7 @@ class LaunchTests(BridgeTestBase):
         data = tracker.bridge_launch_data(launch_id, claim)
         prompt = data["prompt"]
         self.assertIn("PDF pages 11–15", prompt)
-        self.assertIn("Current Coursepath status: Not started", prompt)
+        self.assertIn("status: Not started", prompt)
         # "Demonstrated" only where Coursepath holds understanding evidence; otherwise "recorded".
         self.assertIn("Done (understanding demonstrated in Coursepath): Lecture 1 Invariants", prompt)
         self.assertIn("Traced a loop invariant", prompt)
@@ -650,17 +650,17 @@ class StudyContextTests(BridgeTestBase):
 
     def test_paper_context_reaches_the_portable_packet(self):
         prompt = self.launch_prompt(PAPER_CONTEXT)
-        self.assertIn("# Why this material was assigned", prompt)
+        self.assertIn("# Paper context", prompt)
         self.assertIn("- Target paper: Neural Induction Proofs", prompt)
         self.assertIn("- Priority: required", prompt)
-        self.assertIn("- Reason: The correctness proof is an induction over network layers.", prompt)
-        self.assertIn("- Concepts to emphasize: structural induction, loop invariants", prompt)
-        # The paper priority sets the teaching depth; the section's own progress stays visible.
-        self.assertIn("Teaching depth: Required for the target paper", prompt)
-        self.assertIn("Progress-aware handling: Teach in depth", prompt)
+        self.assertIn("reason: The correctness proof is an induction over network layers.", prompt)
+        self.assertIn("- Emphasize: structural induction, loop invariants", prompt)
+        # Paper context is concise and does not duplicate the selected learning depth.
+        self.assertNotIn("Teaching depth:", prompt)
+        self.assertNotIn("Progress-aware handling:", prompt)
         # The rest of the fresh-chat packet is intact.
-        self.assertIn("# Recorded Coursepath progress elsewhere in this course", prompt)
-        self.assertIn("# Important limitations", prompt)
+        self.assertIn("# Prior course progress", prompt)
+        self.assertNotIn("# Important limitations", prompt)
         self.assertNotIn(str(tracker.STATE_DIR), prompt)
 
     def test_context_is_normalized_and_optional(self):
@@ -671,14 +671,14 @@ class StudyContextTests(BridgeTestBase):
             "concepts": ["  induction ", "induction", ""],
         })
         self.assertIn("- Target paper: Spaced Title", prompt)
-        self.assertIn("Teaching depth: Helpful for the target paper", prompt)
+        self.assertIn("Priority: helpful", prompt)
         self.assertIn("https://arxiv.org/abs/2401.00001", prompt)
-        self.assertIn("- Concepts to emphasize: induction\n", prompt)
+        self.assertIn("- Emphasize: induction\n", prompt)
         minimal = self.launch_prompt({"paper_title": "Minimal", "priority": "optional"})
-        self.assertIn("Teaching depth: Optional enrichment for the target paper", minimal)
-        self.assertNotIn("Why this material was assigned", self.launch_prompt(None))
+        self.assertIn("Priority: optional", minimal)
+        self.assertNotIn("Paper context", self.launch_prompt(None))
         no_context = tracker.create_bridge_launch({"provider": "chatgpt", "topic": self.topic}, "app")
-        self.assertNotIn("Why this material was assigned", tracker.BRIDGE_LAUNCHES[no_context["id"]]["prompt"])
+        self.assertNotIn("Paper context", tracker.BRIDGE_LAUNCHES[no_context["id"]]["prompt"])
 
     def test_invalid_context_is_rejected_before_any_slot_or_pdf(self):
         too_many = [f"concept {index}" for index in range(tracker.BRIDGE_STUDY_CONTEXT_MAX_CONCEPTS + 1)]
@@ -749,8 +749,8 @@ class StudyContextTests(BridgeTestBase):
         result = tracker.prepare_study_handoff("cs-test", 5, section_ids=["cs-test-3"], study_context=cleaned)
         prompt = result["portable_prompt"]
         self.assertIn("- Target paper: Neural Induction Proofs", prompt)
-        self.assertIn("- Reason: Layer induction.", prompt)
-        self.assertIn("Teaching depth: Required for the target paper", prompt)
+        self.assertIn("reason: Layer induction.", prompt)
+        self.assertIn("Priority: required", prompt)
         self.assertNotIn("0.9", prompt)
         self.assertIsNone(tracker.paper_study_context(None))
         self.assertIsNone(tracker.paper_study_context({"confidence": 0.9}))
@@ -765,11 +765,12 @@ class StudyContextTests(BridgeTestBase):
                 with self.assertRaises(ValueError):
                     tracker.paper_study_context(bad)
 
-    def test_progress_line_appears_only_with_a_paper_priority(self):
+    def test_assignment_has_one_depth_goal_and_no_redundant_section_depth(self):
         plain = tracker.prepare_study_handoff("cs-test", 5, section_ids=["cs-test-3"])["portable_prompt"]
-        self.assertIn("Teaching depth: Teach in depth", plain)
+        self.assertEqual(plain.count("- Goal:"), 1)
+        self.assertNotIn("Teaching depth:", plain)
         self.assertNotIn("Progress-aware handling", plain)
-        self.assertNotIn("Why this material was assigned", plain)
+        self.assertNotIn("Paper context", plain)
 
 class LaunchPdfLifecycleTests(BridgeTestBase):
     """Only launch-generated PDFs are ever deleted, and none is made over the limit."""
@@ -1232,7 +1233,7 @@ class BridgeHttpTests(BridgeTestBase):
         status, _, data = self.request("GET", f"/api/bridge/launches/{launch_id}/data", headers=claim_headers)
         self.assertEqual(status, 200)
         self.assertIn("- Target paper: Neural Induction Proofs", data["prompt"])
-        self.assertIn("Teaching depth: Required for the target paper", data["prompt"])
+        self.assertIn("Priority: required", data["prompt"])
         for context, message in (
             ({**PAPER_CONTEXT, "reason": "Notes at /Users/me/x.md"}, "local file paths"),
             ({**PAPER_CONTEXT, "paper_title": "t" * 301}, "too long"),

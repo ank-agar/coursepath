@@ -193,10 +193,10 @@ const STYLE_FEATURES = [
 
 const STYLE_PROMPTS = {
   lesson_roadmap: "At the beginning of each lesson, make a roadmap/list of topics you will teach and in which order.",
-  foundations: "Teach from the conceptual basics upward so nothing feels like a leap. Briefly review relevant material Coursepath shows I’ve already skimmed or completed, then use it as the base for what comes next.",
+  foundations: "Teach from conceptual basics, but build on material Coursepath marks Skimmed or Done after a quick check.",
   interactive_mcq: "Use clickable multiple-choice checks that reveal whether my answer is correct and explain why.",
   diagrams: "Create diagrams (e.g. Mermaid, SVG) to explain things that would benefit from a diagram or visual.",
-  python_examples: "When relevant, include Python examples along the way. Show both the code and its output, and ask me to predict or analyze what code will do before revealing the result when that would help me learn.",
+  python_examples: "When relevant, show Python examples and outputs, and ask me to predict or analyze code.",
   analogies: "Use analogies sometimes to explain concepts.",
   section_checks: "End each substantial section with a few questions that test my level of understanding.",
 };
@@ -205,27 +205,32 @@ const LEARNING_DEPTHS = {
   "main-ideas": {
     label: "Main ideas",
     description: "Learn the big picture efficiently, then move on.",
+    goal: "Learn the main ideas, intuition, and essential vocabulary efficiently.",
     prompt: "Focus on the main ideas, intuition, and essential vocabulary. Move on once I can explain the big picture; avoid exhaustive derivations, edge cases, and problem-set depth unless they are necessary for understanding.",
   },
   prerequisite: {
     label: "Prerequisite depth",
     description: "Build a durable foundation for later courses without exhaustive course intensity.",
+    goal: "Build a durable foundation for later courses: core concepts, notation, and standard applications without exhaustive course intensity.",
     prompt: "Teach to prerequisite depth: build a durable foundation that is sufficient for later courses. Cover the core concepts, notation, and standard applications, but do not add exhaustive course or problem-set depth. This controls depth, not topic selection; do not narrow the assigned material to only what appears in a particular later course.",
   },
   "full-course": {
     label: "Full course depth",
     description: "Cover every assigned concept at the level of a strong course student.",
+    goal: "Learn every assigned concept at full course depth, including key derivations, assumptions, connections, and representative problems.",
     prompt: "Teach to full course depth. Cover every concept in the assigned material at the level expected of a strong student who completed the course, including important derivations, assumptions, connections, and representative problem solving. Do not skip concepts for the sake of speed.",
   },
   "intensive-mastery": {
     label: "Intensive depth",
     description: "Use maximal rigor, hard applications, and repeated understanding checks.",
+    goal: "Learn the material at maximum rigor and depth, including proofs or derivations, edge cases, difficult applications, and repeated practice.",
     prompt: "Teach at intensive depth. Go to the full rigor and depth supported by the course, including derivations or proofs, subtle assumptions, edge cases, difficult applications, and challenging problems. Revisit weak points and require repeated retrieval and application before treating the material as done.",
   },
 };
 
 const FREQUENT_MCQ_PROMPT = "- Insert comprehension checks frequently, not only at the end. Make these checks multiple-choice unless I explicitly ask for open-ended questions.";
 const FREQUENT_OPEN_PROMPT = "- Insert short open-ended comprehension checks frequently, not only at the end.";
+const FREQUENT_CLICKABLE_PROMPT = "- Use frequent clickable multiple-choice checks that reveal whether my answer is correct and explain why.";
 const LEGACY_MANAGED_INSTRUCTION_BLOCKS = [
   "- Start from the conceptual basics and build upward without assuming prior knowledge.",
   "- Use compact text diagrams whenever relationships, sequences, or systems are easier to see than describe.",
@@ -261,24 +266,40 @@ function styleFromPreset(preset = "my-learning-style") {
 }
 
 function managedInstructionBlocks(style) {
+  const features = style?.features || {};
   const lines = STYLE_FEATURES
-    .filter(([id]) => style?.features?.[id])
+    .filter(([id]) => features[id] && id !== "frequent_checks")
     .map(([id]) => {
-      if (id === "frequent_checks") {
-        return style?.features?.interactive_mcq
-          ? FREQUENT_MCQ_PROMPT
-          : FREQUENT_OPEN_PROMPT;
+      if (id === "interactive_mcq" && features.frequent_checks) {
+        return FREQUENT_CLICKABLE_PROMPT;
       }
       return `- ${STYLE_PROMPTS[id]}`;
     });
+  if (features.frequent_checks && !features.interactive_mcq) lines.push(FREQUENT_OPEN_PROMPT);
   return lines;
 }
 
-function teachingPrompt(style) {
+function teachingPrompt(style, includeDepth = true) {
   const depth = LEARNING_DEPTHS[style?.depth] || LEARNING_DEPTHS["full-course"];
-  const lines = [`- Learning depth: ${depth.prompt}`, ...managedInstructionBlocks(style)];
+  const lines = [...(includeDepth ? [`- Learning depth: ${depth.prompt}`] : []), ...managedInstructionBlocks(style)];
   if (style?.custom?.trim()) lines.push(`- ${style.custom.trim()}`);
   return lines.length ? `Teaching instructions:\n${lines.join("\n")}` : "";
+}
+
+function applyLearningDepthGoal(base, style) {
+  const depth = LEARNING_DEPTHS[style?.depth] || LEARNING_DEPTHS["full-course"];
+  return /^- Goal:.*$/m.test(base)
+    ? base.replace(/^- Goal:.*$/m, `- Goal: ${depth.goal}`)
+    : base;
+}
+
+function splitPromptTerminator(prompt) {
+  const trimmed = String(prompt || "").trim();
+  const hasTerminator = /\nStart now\.\s*$/.test(trimmed);
+  return {
+    prompt: hasTerminator ? trimmed.replace(/\nStart now\.\s*$/, "").trim() : trimmed,
+    hasTerminator,
+  };
 }
 
 const ALL_MANAGED_INSTRUCTION_BLOCKS = [
@@ -286,6 +307,7 @@ const ALL_MANAGED_INSTRUCTION_BLOCKS = [
   ...Object.values(STYLE_PROMPTS).map((prompt) => `- ${prompt}`),
   FREQUENT_MCQ_PROMPT,
   FREQUENT_OPEN_PROMPT,
+  FREQUENT_CLICKABLE_PROMPT,
   ...LEGACY_MANAGED_INSTRUCTION_BLOCKS,
 ].sort((a, b) => b.length - a.length);
 
@@ -307,11 +329,18 @@ function syncStylePrompt(scope) {
   const label = el("composerStyleLabel");
   const style = collectStyleEditor(scope);
   if (preview) {
-    const { base, manualInstructions } = splitEditablePrompt(preview.value);
-    const instructionBlocks = [...managedInstructionBlocks(style)];
-    if (manualInstructions) instructionBlocks.push(manualInstructions);
+    const ending = splitPromptTerminator(preview.value);
+    const split = splitEditablePrompt(ending.prompt);
+    const hasGoal = /^- Goal:.*$/m.test(split.base);
+    const base = applyLearningDepthGoal(split.base, style);
+    const depth = LEARNING_DEPTHS[style?.depth] || LEARNING_DEPTHS["full-course"];
+    const instructionBlocks = [
+      ...(hasGoal ? [] : [`- Learning depth: ${depth.prompt}`]),
+      ...managedInstructionBlocks(style),
+    ];
+    if (split.manualInstructions) instructionBlocks.push(split.manualInstructions);
     const instructions = instructionBlocks.length ? `Teaching instructions:\n${instructionBlocks.join("\n")}` : "";
-    preview.value = [base, instructions].filter(Boolean).join("\n\n");
+    preview.value = [base, instructions, ending.hasTerminator ? "Start now." : ""].filter(Boolean).join("\n\n");
   }
   if (scope === "thread" && label) {
     const count = Object.values(style.features).filter(Boolean).length;
@@ -1478,7 +1507,13 @@ function showHandoff(prompt, title = "Ready for Codex", metadata = {}, studyTopi
       : "Copy this prompt to use it outside Coursepath.";
   setStyleEditor("launch", state.launchTeachingStyle);
   const providerPrompt = String(metadata.portable_prompt || prompt).trim();
-  el("launchPromptPreview").value = [providerPrompt, teachingPrompt(state.launchTeachingStyle)].filter(Boolean).join("\n\n");
+  const ending = splitPromptTerminator(providerPrompt);
+  const depthAwarePrompt = applyLearningDepthGoal(ending.prompt, state.launchTeachingStyle);
+  el("launchPromptPreview").value = [
+    depthAwarePrompt,
+    teachingPrompt(state.launchTeachingStyle, false),
+    ending.hasTerminator ? "Start now." : "",
+  ].filter(Boolean).join("\n\n");
   renderBrowserChatChoices();
   renderTopicProgress();
   handoffDialog.showModal();
@@ -2182,18 +2217,9 @@ el("openWebHandoff").addEventListener("click", async () => {
 });
 el("copyHandoff").addEventListener("click", async () => {
   const visiblePrompt = el("launchPromptPreview").value.trim();
-  const marker = "Teaching instructions:";
-  const teachingStart = visiblePrompt.lastIndexOf(marker);
-  const visibleTeachingInstructions = teachingStart >= 0
-    ? visiblePrompt.slice(teachingStart).trim()
-    : teachingPrompt(collectStyleEditor("launch")).trim();
-  const portableBase = String(state.activeHandoff?.portable_prompt || "").trim();
-  const prompt = portableBase
-    ? [portableBase, visibleTeachingInstructions].filter(Boolean).join("\n\n")
-    : visiblePrompt;
-  await navigator.clipboard.writeText(prompt);
+  await navigator.clipboard.writeText(visiblePrompt);
   el("copyHandoff").textContent = "Copied";
-  toast(portableBase
+  toast(state.activeHandoff?.portable_prompt
     ? "Prompt copied — attach the lesson PDF in the website chat"
     : "Full visible prompt copied");
   setTimeout(() => { el("copyHandoff").textContent = "Copy prompt"; }, 1800);

@@ -84,6 +84,18 @@ class StaticUiContractTests(unittest.TestCase):
         self.assertIn("Unlink wrong chat", self.app)
         self.assertIn("Unarchive", self.app)
 
+    def test_learning_depth_updates_the_visible_goal_without_duplicate_depth_copy(self):
+        self.assertIn("function applyLearningDepthGoal", self.app)
+        self.assertIn('base.replace(/^- Goal:.*$/m, `- Goal: ${depth.goal}`)', self.app)
+        self.assertIn("applyLearningDepthGoal(ending.prompt, state.launchTeachingStyle)", self.app)
+        self.assertIn("teachingPrompt(state.launchTeachingStyle, false)", self.app)
+        self.assertIn("await navigator.clipboard.writeText(visiblePrompt)", self.app)
+        self.assertIn("Build a durable foundation for later courses", self.app)
+
+    def test_frequent_clickable_checks_are_combined_into_one_instruction(self):
+        self.assertIn("FREQUENT_CLICKABLE_PROMPT", self.app)
+        self.assertIn('id === "interactive_mcq" && features.frequent_checks', self.app)
+
     def test_accounts_has_browser_extension_section(self):
         for element_id in (
             "bridgeSettings", "bridgeStatusLabel", "createPairingCode", "pairingCodeBox",
