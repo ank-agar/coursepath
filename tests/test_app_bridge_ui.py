@@ -90,7 +90,12 @@ class StaticUiContractTests(unittest.TestCase):
         self.assertIn("applyLearningDepthGoal(ending.prompt, state.launchTeachingStyle)", self.app)
         self.assertIn("teachingPrompt(state.launchTeachingStyle, false)", self.app)
         self.assertIn("await navigator.clipboard.writeText(visiblePrompt)", self.app)
-        self.assertIn("Build a durable foundation for later courses", self.app)
+        self.assertIn("Build a durable working understanding", self.app)
+
+    def test_teaching_prompt_preserves_intuition_before_downstream_applications(self):
+        self.assertIn("Teach for intuition before formalism", self.app)
+        self.assertIn("simplest big-picture mental model", self.app)
+        self.assertIn("only after the underlying concept is clear", self.app)
 
     def test_frequent_clickable_checks_are_combined_into_one_instruction(self):
         self.assertIn("FREQUENT_CLICKABLE_PROMPT", self.app)

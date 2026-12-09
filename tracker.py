@@ -64,29 +64,29 @@ STATUS_LABELS = {
     "mastered": "Done",
 }
 # Must equal CFBundleVersion in macos/Info.plist; bump both together when packaging.
-RUNTIME_VERSION = 39
+RUNTIME_VERSION = 40
 
 TEACHING_FEATURES = {
     "lesson_roadmap": "At the beginning of each lesson, make a roadmap/list of topics you will teach and in which order.",
-    "foundations": "Teach from conceptual basics, but build on material Coursepath marks Skimmed or Done after a quick check.",
+    "foundations": "Teach for intuition before formalism. Before the excerpt's details, give me the simplest big-picture mental model and any prerequisite ideas it assumes. Introduce each new concept in plain language with a concrete, relatable example or visual, then add notation and formal details one small step at a time so nothing feels like a leap. Build on Skimmed or Done material after a quick recall check.",
     "interactive_mcq": "Use interactive multiple-choice checks that Coursepath can render as clickable choices.",
     "frequent_checks": "Insert comprehension checks frequently, using multiple-choice unless the learner explicitly requests open-ended questions.",
     "diagrams": "Create diagrams (e.g. Mermaid, SVG) to explain things that would benefit from a diagram or visual.",
-    "python_examples": "When relevant, show Python examples and outputs, and ask me to predict or analyze code.",
+    "python_examples": "When relevant, and only after the underlying concept is clear, show a small Python example and its output. Ask me to predict or analyze it when that would help me learn.",
     "analogies": "Use analogies sometimes to explain concepts.",
     "section_checks": "End each substantial section with a few questions that test the learner's level of understanding.",
 }
 
 TEACHING_DEPTHS = {
     "main-ideas": "Focus on the main ideas, intuition, and essential vocabulary. Move on once I can explain the big picture; avoid exhaustive derivations, edge cases, and problem-set depth unless they are necessary for understanding.",
-    "prerequisite": "Teach to prerequisite depth: build a durable foundation that is sufficient for later courses. Cover the core concepts, notation, and standard applications, but do not add exhaustive course or problem-set depth. This controls depth, not topic selection; do not narrow the assigned material to only what appears in a particular later course.",
+    "prerequisite": "Teach to prerequisite depth: build a durable working understanding of the core concepts, notation, and standard applications, without exhaustive course or problem-set intensity. This controls depth, not topic framing; teach the assigned subject on its own terms instead of narrowing or reframing it around a later course.",
     "full-course": "Teach to full course depth. Cover every concept in the assigned material at the level expected of a strong student who completed the course, including important derivations, assumptions, connections, and representative problem solving. Do not skip concepts for the sake of speed.",
     "intensive-mastery": "Teach at intensive depth. Go to the full rigor and depth supported by the course, including derivations or proofs, subtle assumptions, edge cases, difficult applications, and challenging problems. Revisit weak points and require repeated retrieval and application before treating the material as done.",
 }
 
 LEARNING_GOALS = {
     "main-ideas": "Learn the main ideas, intuition, and essential vocabulary efficiently.",
-    "prerequisite": "Build a durable foundation for later courses: core concepts, notation, and standard applications without exhaustive course intensity.",
+    "prerequisite": "Build a durable working understanding of the core concepts, notation, and standard applications, without exhaustive course or problem-set intensity.",
     "full-course": "Learn every assigned concept at full course depth, including key derivations, assumptions, connections, and representative problems.",
     "intensive-mastery": "Learn the material at maximum rigor and depth, including proofs or derivations, edge cases, difficult applications, and repeated practice.",
 }
@@ -1741,6 +1741,7 @@ def build_portable_study_packet(
 # Lesson behavior
 
 - Use the PDF as the source, but organize the ideas instead of reciting pages.
+- Use any downstream goal only to calibrate depth and choose later examples. First teach the subject on its own terms; do not front-load downstream jargon or applications before the underlying idea is clear.
 - Teach one coherent piece at a time, pause for my answers, and diagnose misconceptions.
 {review_instruction}Start now."""
 

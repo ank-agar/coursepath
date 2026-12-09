@@ -193,10 +193,10 @@ const STYLE_FEATURES = [
 
 const STYLE_PROMPTS = {
   lesson_roadmap: "At the beginning of each lesson, make a roadmap/list of topics you will teach and in which order.",
-  foundations: "Teach from conceptual basics, but build on material Coursepath marks Skimmed or Done after a quick check.",
+  foundations: "Teach for intuition before formalism. Before the excerpt's details, give me the simplest big-picture mental model and any prerequisite ideas it assumes. Introduce each new concept in plain language with a concrete, relatable example or visual, then add notation and formal details one small step at a time so nothing feels like a leap. Build on Skimmed or Done material after a quick recall check.",
   interactive_mcq: "Use clickable multiple-choice checks that reveal whether my answer is correct and explain why.",
   diagrams: "Create diagrams (e.g. Mermaid, SVG) to explain things that would benefit from a diagram or visual.",
-  python_examples: "When relevant, show Python examples and outputs, and ask me to predict or analyze code.",
+  python_examples: "When relevant, and only after the underlying concept is clear, show a small Python example and its output. Ask me to predict or analyze it when that would help me learn.",
   analogies: "Use analogies sometimes to explain concepts.",
   section_checks: "End each substantial section with a few questions that test my level of understanding.",
 };
@@ -210,9 +210,9 @@ const LEARNING_DEPTHS = {
   },
   prerequisite: {
     label: "Prerequisite depth",
-    description: "Build a durable foundation for later courses without exhaustive course intensity.",
-    goal: "Build a durable foundation for later courses: core concepts, notation, and standard applications without exhaustive course intensity.",
-    prompt: "Teach to prerequisite depth: build a durable foundation that is sufficient for later courses. Cover the core concepts, notation, and standard applications, but do not add exhaustive course or problem-set depth. This controls depth, not topic selection; do not narrow the assigned material to only what appears in a particular later course.",
+    description: "Build a durable working understanding without exhaustive course intensity.",
+    goal: "Build a durable working understanding of the core concepts, notation, and standard applications, without exhaustive course or problem-set intensity.",
+    prompt: "Teach to prerequisite depth: build a durable working understanding of the core concepts, notation, and standard applications, without exhaustive course or problem-set intensity. This controls depth, not topic framing; teach the assigned subject on its own terms instead of narrowing or reframing it around a later course.",
   },
   "full-course": {
     label: "Full course depth",

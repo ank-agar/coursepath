@@ -112,6 +112,16 @@ class MobileHandoffTests(unittest.TestCase):
         self.assertEqual(result["excerpt_page_count"], 5)
         self.assertEqual(result["portable_char_count"], len(portable))
 
+    def test_portable_handoff_does_not_let_a_downstream_goal_hijack_the_lesson(self):
+        excerpt = tracker.HANDOFF_DIR / "lesson.pdf"
+        with mock.patch.object(tracker, "splice_study_pdf", return_value=(excerpt, 1, 5)):
+            result = tracker.prepare_study_handoff(
+                "cs-test", target_pages=5, section_ids=[self.section_id]
+            )
+        portable = result["portable_prompt"]
+        self.assertIn("First teach the subject on its own terms", portable)
+        self.assertIn("do not front-load downstream jargon or applications", portable)
+
     def test_study_handoff_builds_on_nearby_covered_material(self):
         state = tracker.read_state()
         state["courses"][0]["sections"].insert(0, {
@@ -144,7 +154,7 @@ class MobileHandoffTests(unittest.TestCase):
         lines = tracker.portable_teaching_lines(style)
         self.assertIn("Learning depth:", lines[0])
         self.assertTrue(any("roadmap/list" in line for line in lines))
-        self.assertTrue(any("Python examples" in line for line in lines))
+        self.assertTrue(any("Python example" in line for line in lines))
 
     def test_paper_study_handoff_preserves_priority_reason_and_concepts(self):
         with mock.patch.object(
