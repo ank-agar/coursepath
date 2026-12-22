@@ -1033,6 +1033,28 @@ class BridgeHttpTests(BridgeTestBase):
         self.assertEqual(headers.get("access-control-allow-origin"), EXTENSION_ORIGIN)
         return paired["token"]
 
+    def test_progress_undo_respects_other_writes(self):
+        path = "/api/courses/cs-test/sections/cs-test-3"
+        undo = {"status": "unstarted", "expected_status": "studying"}
+        self.request("POST", path, body={"status": "studying"})
+        status, _, result = self.request("POST", path, body=undo)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["section"]["status"], "unstarted")
+        self.request("POST", path, body={"status": "covered"})
+        status, _, _ = self.request("POST", path, body=undo)
+        self.assertEqual(status, 409)
+        self.assertEqual(tracker.read_state()["courses"][0]["sections"][2]["status"], "covered")
+
+    def test_state_poll_skips_unchanged_library(self):
+        _, _, state = self.request("GET", "/api/state")
+        token = state["file_token"]
+        self.assertTrue(token)
+        _, _, response = self.request("GET", "/api/state?since=" + token)
+        self.assertEqual(response, {"unchanged": True})
+        _, _, response = self.request("GET", "/api/state?since=stale")
+        self.assertEqual(response["courses"], state["courses"])
+        self.assertEqual(response["file_token"], token)
+
     def test_existing_get_endpoints_reject_bad_host_but_serve_app(self):
         status, _, state = self.request("GET", "/api/state")
         self.assertEqual(status, 200)

@@ -171,7 +171,7 @@ h3 { font-size: 1rem; }
 .percentage { font-size: .86rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .segmented-bar { display: flex; gap: 2px; height: 5px; margin: 14px 0 8px; }
 .segment { min-width: 2px; flex-grow: var(--weight, 1); background: #dcdcd7; border-radius: 1.5px; }
-:root[data-theme="dark"] .segment { background: #3b3f3c; }
+:root[data-theme="dark"] .segment.unstarted { background: #3b3f3c; }
 .segment.studying { background: repeating-linear-gradient(135deg, var(--status-progress) 0 3px, transparent 3px 5px), color-mix(in srgb, var(--status-progress) 22%, var(--surface)); }
 .segment.covered { background: var(--status-done); }
 .segment.mastered { background: var(--status-mastered); }

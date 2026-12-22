@@ -7,6 +7,10 @@
     <title>Coursepath</title>
     <link rel="stylesheet" href="/static/vendor/katex/katex.min.css" />
     <link rel="stylesheet" href="/static/styles.css" />
+    <link rel="stylesheet" href="/static/library.css" />
+    <link rel="stylesheet" href="/static/course.css" />
+    <link rel="stylesheet" href="/static/papers.css" />
+    <link rel="stylesheet" href="/static/launch.css" />
   </head>
   <body>
     <div class="app-shell" id="appShell">
@@ -18,15 +22,15 @@
           <button class="brand" data-view="home" aria-label="Coursepath home">
             <strong>Coursepath</strong>
           </button>
+          <button id="goBack" class="toolbar-icon" title="Back (⌘[)" aria-label="Back" disabled></button>
+          <button id="goForward" class="toolbar-icon" title="Forward (⌘])" aria-label="Forward" disabled></button>
         </div>
+        <button id="findAnything" aria-label="Search courses, sections, papers and chats"><span>Search</span><kbd>⌘K</kbd></button>
         <div class="topbar-actions">
-          <span class="sync-indicator"><i></i><span id="syncLabel">Saved locally</span></span>
           <button class="theme-toggle" id="themeToggle" type="button" aria-label="Switch to dark mode" title="Switch to dark mode">
             <span class="theme-icon theme-icon-sun" aria-hidden="true">☀︎</span>
             <span class="theme-icon theme-icon-moon" aria-hidden="true">☾</span>
           </button>
-          <button class="button ghost" id="settingsButton">Storage</button>
-          <button class="button ghost" id="accountsButton">Browser</button>
           <button class="button ghost" id="importPaperButton">Add paper</button>
           <button class="button primary" id="importCourseButton">Import course</button>
         </div>
@@ -35,12 +39,17 @@
       <aside class="sidebar">
         <nav>
           <button class="nav-item active" data-view="home"><span>Overview</span><b id="courseCount">0</b></button>
+          <button class="nav-item" data-view="chats"><span>Saved chats</span><b id="chatCount"></b></button>
           <p class="nav-heading">Courses</p>
           <div id="courseNav"></div>
           <p class="nav-heading">Research papers</p>
           <div id="paperNav"></div>
         </nav>
-        <p class="sidebar-note">Progress stays local with a daily state snapshot.</p>
+        <div class="sidebar-tools">
+          <button class="nav-item" id="accountsButton">Browser extension</button>
+          <button class="nav-item" id="settingsButton">Storage</button>
+          <span class="sync-indicator"><i></i><span id="syncLabel">Saved locally</span></span>
+        </div>
       </aside>
 
       <div
@@ -60,6 +69,37 @@
         <div class="main" id="learningPane"></div>
       </main>
     </div>
+
+    <dialog id="librarySearch" aria-label="Search library">
+      <div class="search-field">
+        <input id="libraryQuery" type="search" role="combobox" aria-controls="searchMatches" aria-expanded="true" aria-autocomplete="list" placeholder="Search courses, sections, papers and chats" aria-label="Search library" autocomplete="off" autofocus />
+        <button class="icon-button" data-close-dialog="librarySearch" aria-label="Close search">×</button>
+      </div>
+      <div id="searchMatches" role="listbox" aria-label="Matches"></div>
+    </dialog>
+    <dialog id="chatLinkDialog" aria-labelledby="chatLinkHeading">
+      <form class="dialog-card" id="chatLinkForm">
+        <div class="dialog-heading"><h2 id="chatLinkHeading">Link a chat</h2><button type="button" class="icon-button" data-close-dialog="chatLinkDialog" aria-label="Close">×</button></div>
+        <label><span id="chatLinkProvider">ChatGPT or Claude conversation URL</span><input id="chatLinkUrl" required type="url" placeholder="Paste the address from your browser" /></label>
+        <div id="chatLinkTopic">
+          <label>Course<select id="chatLinkCourse"></select></label>
+          <label>Section<select id="chatLinkSection"></select></label>
+        </div>
+        <label><span id="chatTitleLabel">Title (optional)</span><input id="chatLinkName" maxlength="200" placeholder="Use the section title" /></label>
+        <label>Study note (optional)<textarea id="chatLinkNote" rows="3" maxlength="500" placeholder="Where did you leave off?"></textarea></label>
+        <p id="chatLinkError" class="form-status" role="alert"></p>
+        <div class="dialog-actions"><button type="button" class="button" data-close-dialog="chatLinkDialog">Cancel</button><button type="submit" class="button primary" id="saveChatLink">Link chat</button></div>
+      </form>
+    </dialog>
+    <dialog id="preparingStudy" aria-label="Preparing lesson"><div class="dialog-card"><span>Preparing lesson PDF…</span><button class="button small" data-close-dialog="preparingStudy">Cancel</button></div></dialog>
+    <dialog id="dropChoice" aria-label="Import PDF">
+      <div class="dialog-card">
+        <div class="dialog-heading"><h2>Import PDF</h2><button class="icon-button" data-close-dialog="dropChoice" aria-label="Close">×</button></div>
+        <p id="dropFileName"></p>
+        <div class="dialog-actions"><button class="button" id="dropPaper">Add paper</button><button class="button primary" id="dropCourse">Import course</button></div>
+      </div>
+    </dialog>
+    <div id="dropOverlay" hidden>Drop a course or paper PDF</div>
 
     <dialog id="courseDialog">
       <form id="courseForm" class="dialog-card">
@@ -91,42 +131,55 @@
       </form>
     </dialog>
 
-    <dialog id="handoffDialog">
+    <dialog id="handoffDialog" aria-labelledby="handoffTitle" aria-describedby="handoffSubtitle">
       <div class="dialog-card handoff-card">
         <div class="dialog-heading">
-          <div><h2 id="handoffTitle">Study chat ready</h2><p id="handoffSubtitle">Choose how you want this lesson taught, then start it.</p></div>
+          <div><h2 id="handoffTitle">Start a lesson</h2><p id="handoffSubtitle"></p></div>
           <button class="icon-button" id="closeHandoff" aria-label="Close">×</button>
         </div>
-        <section class="teaching-style-card">
-          <div class="style-toolbar">
-            <label for="launchStylePreset">How should it teach?</label>
-            <select id="launchStylePreset" aria-label="Teaching style preset"></select>
-          </div>
-          <div class="learning-depth-control">
-            <label for="launchStyleDepth">Learning depth</label>
-            <select id="launchStyleDepth" aria-label="Learning depth"></select>
+        <details id="launchSections" hidden>
+          <summary></summary>
+          <ul></ul>
+        </details>
+        <section class="teaching-style-card" id="launchTeaching">
+          <div id="launchPreferences">
+            <div class="launch-selects">
+              <label>Teaching style<select id="launchStylePreset" aria-label="Teaching style preset"></select></label>
+              <label>Learning depth<select id="launchStyleDepth" aria-describedby="launchDepthDescription"></select></label>
+            </div>
             <p id="launchDepthDescription"></p>
+            <details id="launchOptions" class="handoff-prompt-details">
+              <summary>Customize teaching <span id="launchOptionCount"></span></summary>
+              <div class="style-checklist" id="launchStyleChips"></div>
+              <label class="style-custom-label" for="launchStyleCustom">Extra instructions for this lesson</label>
+              <input id="launchStyleCustom" class="style-custom" maxlength="500" placeholder="e.g. use examples from tomato farming" />
+              <p class="form-note" id="launchPreferenceNote"></p>
+            </details>
           </div>
-          <div class="style-checklist" id="launchStyleChips"></div>
-          <label class="style-custom-label" for="launchStyleCustom">Anything else? <span class="optional">optional</span></label>
-          <input id="launchStyleCustom" class="style-custom" maxlength="500" placeholder="e.g. use examples from tomato farming" />
           <details class="handoff-prompt-details" id="handoffPromptDetails">
-            <summary>Preview or edit the full prompt</summary>
-            <textarea class="prompt-preview" id="launchPromptPreview" rows="10" spellcheck="true"></textarea>
+            <summary>Preview or edit the full prompt <span id="launchPromptCount"></span></summary>
+            <textarea class="prompt-preview" id="launchPromptPreview" aria-label="Full prompt" rows="10" spellcheck="true"></textarea>
+            <p class="form-note" id="launchPromptWarning" role="alert"></p>
           </details>
-          <textarea id="handoffPrompt" hidden readonly></textarea>
         </section>
 
         <section class="study-choice-group browser-chat-group" id="browserChatGroup" aria-labelledby="browserChatTitle" hidden>
           <div class="study-choice-heading">
-            <h3 id="browserChatTitle">Real ChatGPT or Claude chat</h3>
-            <span class="bridge-pill" id="bridgeChoiceStatus">Recommended</span>
+            <h3 id="browserChatTitle">Open in your browser</h3>
+            <span class="bridge-pill" id="bridgeChoiceStatus"></span>
           </div>
           <p class="study-choice-note" id="browserChatNote"></p>
+          <div class="handoff-attachment" id="handoffAttachment" hidden>
+            <span class="handoff-pdf-mark">PDF</span>
+            <div><strong id="handoffPdfName"></strong><span id="handoffPdfPages"></span></div>
+            <button class="button ghost small" id="revealHandoffPdf" type="button">Show in Finder</button>
+          </div>
+          <p class="form-note" id="launchPdfError" role="alert"></p>
           <div class="fresh-chat-actions" id="freshChatActions"></div>
+          <p class="form-status" id="browserChatStatus" role="status"></p>
           <button class="button ghost small bridge-setup-button" type="button" id="openBridgeSetup" hidden>Set up the browser extension</button>
           <details class="handoff-chat-history" id="handoffChatHistory">
-            <summary>Previous chats and more options</summary>
+            <summary>Saved chats, links and thread purpose</summary>
             <label class="thread-purpose-label" for="threadPurpose">Purpose for this thread <span class="optional">optional</span></label>
             <input class="thread-purpose-input" id="threadPurpose" maxlength="200" placeholder="First pass, exam review, worked problems…" />
             <div class="saved-chat-list" id="savedChatList" aria-live="polite"></div>
@@ -141,22 +194,9 @@
             </details>
             <p class="form-note context-guidance" id="contextGuidance"></p>
           </details>
-          <p class="form-status" id="browserChatStatus" role="status"></p>
         </section>
 
-        <details class="handoff-other-options" id="handoffOtherOptions">
-          <summary>Other options</summary>
-          <div class="handoff-attachment" id="handoffAttachment" hidden>
-            <span class="handoff-pdf-mark">PDF</span>
-            <div><strong id="handoffPdfName"></strong><span id="handoffPdfPages"></span></div>
-            <button class="button ghost small" id="revealHandoffPdf" type="button">Show in Finder</button>
-          </div>
-          <details class="manual-handoff-details" id="manualHandoffDetails">
-            <summary>Manual handoff</summary>
-            <p class="form-note handoff-copy-note" id="handoffCopyNote">Copy the prompt, show the lesson PDF in Finder, then drag the PDF into ChatGPT or Claude.</p>
-          </details>
-          <details class="study-choice-group topic-progress-group" id="handoffProgress" hidden></details>
-        </details>
+        <details class="study-choice-group topic-progress-group" id="handoffProgress" hidden></details>
 
         <div class="dialog-actions"><button class="button ghost" id="closeHandoffSecondary">Done</button><button class="button ghost" id="copyHandoff">Copy prompt</button></div>
       </div>
@@ -286,6 +326,7 @@
     <script src="/static/vendor/katex/contrib/auto-render.min.js"></script>
     <script src="/static/vendor/mermaid.min.js"></script>
     <script src="/static/bridge-ui.js"></script>
+    <script src="/static/library.js"></script>
     <script src="/static/app.js"></script>
   </body>
 </html>

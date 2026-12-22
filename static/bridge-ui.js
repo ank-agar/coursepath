@@ -41,7 +41,7 @@
       "Pair the Coursepath Bridge extension to have fresh ChatGPT and Claude chats prepared for you. Until then, " +
       "use Copy prompt and Show in Finder below, then attach the chat link here.",
     unavailableNote:
-      "Coursepath could not reach its browser-extension service. Contained chats and Copy prompt still work.",
+      "Coursepath could not reach the extension service. Copy the prompt and attach the lesson PDF manually.",
     privacy:
       "The extension talks only to Coursepath on this Mac (127.0.0.1). On chatgpt.com and claude.ai it reads the page " +
       "address, the page title, the message box, and attachment indicators so it can attach the PDF and fill in the " +

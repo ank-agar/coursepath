@@ -1,0 +1,28 @@
+#handoffDialog .handoff-card { width: 100%; padding: 20px; overflow-wrap: anywhere; }
+#handoffDialog .dialog-heading { margin-bottom: 14px; }
+#handoffDialog .dialog-heading .icon-button { flex-shrink: 0; }
+#handoffDialog summary { cursor: pointer; }
+#handoffDialog summary:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+#launchSections { margin: -4px 0 14px; font-size: .82rem; line-height: 1.55; }
+#launchSections summary { color: var(--blue); font-weight: 600; }
+#launchSections ul { margin: 8px 0 0; padding-left: 20px; max-height: 9rem; overflow-y: auto; }
+.launch-selects { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+#handoffDialog .launch-selects label { margin: 0; font-size: .82rem; color: var(--text); }
+.launch-selects select { min-width: 0; }
+#launchDepthDescription { margin: 7px 0 0; font-size: .8rem; line-height: 1.4; color: var(--muted); }
+#launchOptionCount, #launchPromptCount { font-weight: 400; color: var(--muted); }
+#launchOptions .style-checklist { margin-top: 8px; }
+#launchPreferenceNote { margin-bottom: 0; }
+#launchPromptWarning, #launchPdfError { margin: 8px 0 0; color: var(--status-progress); }
+#launchPromptWarning:empty, #launchPdfError:empty, #browserChatStatus:empty { display: none; }
+#handoffDialog .handoff-attachment { padding: 8px; background: var(--surface-hover); }
+#handoffDialog .handoff-pdf-mark { display: grid; }
+#handoffDialog .dialog-actions { margin-top: 14px; }
+#handoffDialog .fresh-chat-actions .button { min-height: 38px; white-space: normal; }
+#handoffDialog .topic-progress-group > summary { font-size: .82rem; }
+@media (max-width: 520px) {
+  #handoffDialog .handoff-card { padding: 14px; }
+  .launch-selects { grid-template-columns: minmax(0, 1fr); }
+  #handoffDialog .handoff-attachment { grid-template-columns: auto minmax(0, 1fr); }
+  #revealHandoffPdf { grid-column: 1 / -1; }
+}

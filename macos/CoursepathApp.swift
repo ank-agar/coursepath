@@ -63,17 +63,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
+        viewMenu.addItem(withTitle: "Search Library…", action: #selector(searchLibrary(_:)), keyEquivalent: "k")
+        viewMenu.addItem(withTitle: "Find…", action: #selector(findInPage(_:)), keyEquivalent: "f")
+        viewMenu.addItem(NSMenuItem.separator())
+        viewMenu.addItem(withTitle: "Back", action: #selector(previousView(_:)), keyEquivalent: "[")
+        viewMenu.addItem(withTitle: "Forward", action: #selector(nextView(_:)), keyEquivalent: "]")
+        viewMenu.addItem(NSMenuItem.separator())
         viewMenu.addItem(withTitle: "Increase Text Size", action: #selector(zoomInLearningPane(_:)), keyEquivalent: "+")
         viewMenu.addItem(withTitle: "Decrease Text Size", action: #selector(zoomOutLearningPane(_:)), keyEquivalent: "-")
         viewMenu.addItem(NSMenuItem.separator())
         viewMenu.addItem(withTitle: "Actual Size", action: #selector(resetLearningPaneZoom(_:)), keyEquivalent: "0")
         viewMenu.addItem(NSMenuItem.separator())
-        viewMenu.addItem(withTitle: "Toggle Sidebar", action: #selector(toggleSidebar(_:)), keyEquivalent: "")
+        viewMenu.addItem(withTitle: "Toggle Sidebar", action: #selector(toggleSidebar(_:)), keyEquivalent: "s").keyEquivalentModifierMask = [.command, .control]
         viewItem.submenu = viewMenu
         mainMenu.addItem(viewItem)
 
         let windowItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         windowItem.submenu = windowMenu
         mainMenu.addItem(windowItem)
@@ -96,6 +103,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     @objc private func toggleSidebar(_ sender: Any?) {
         webView?.evaluateJavaScript("window.coursepathToggleSidebar?.()")
+    }
+
+    @objc private func searchLibrary(_ sender: Any?) { webView?.evaluateJavaScript("window.openLibrarySearch?.()") }
+    @objc private func findInPage(_ sender: Any?) { webView?.evaluateJavaScript("window.focusSearch?.()") }
+    @objc private func previousView(_ sender: Any?) { webView?.evaluateJavaScript("window.stepHistory?.(-1)") }
+    @objc private func nextView(_ sender: Any?) { webView?.evaluateJavaScript("window.stepHistory?.(1)") }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = navigationAction.request.url, url.scheme == serviceURL.scheme,
+           url.host == serviceURL.host, url.port == serviceURL.port,
+           url.path.range(of: #"^/api/(courses|papers)/[^/]+/pdf$"#, options: .regularExpression) != nil {
+            NSWorkspace.shared.open(url)
+        }
+        return nil
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

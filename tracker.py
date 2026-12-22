@@ -64,7 +64,7 @@ STATUS_LABELS = {
     "mastered": "Done",
 }
 # Must equal CFBundleVersion in macos/Info.plist; bump both together when packaging.
-RUNTIME_VERSION = 41
+RUNTIME_VERSION = 42
 
 TEACHING_FEATURES = {
     "lesson_roadmap": "At the beginning of each lesson, make a roadmap/list of topics you will teach and in which order.",
@@ -1581,6 +1581,8 @@ def update_section(course_id: str, section_id: str, updates: dict[str, Any]) -> 
         section = next((item for item in course["sections"] if item["id"] == section_id), None)
         if not section:
             raise KeyError(f"Unknown section: {section_id}")
+        if "expected_status" in updates and updates["expected_status"] != section.get("status"):
+            raise StaleStateError("This section changed elsewhere. Check the latest progress and try again.")
         if "status" in updates:
             status = str(updates["status"])
             if status not in VALID_STATUSES:
@@ -1764,7 +1766,7 @@ def prepare_study_handoff(
     if not selected:
         raise ValueError("No sections are available for this course")
     recent_sessions = [session for session in state["sessions"] if session["course_id"] == course_id][-2:]
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     handoff_path = HANDOFF_DIR / f"{stamp}-{course_id}-study.md"
     excerpt_start = min(int(section["start_page"]) for section in selected)
     excerpt_end = max(int(section["end_page"]) for section in selected)
@@ -3272,7 +3274,17 @@ class CoursepathHandler(BaseHTTPRequestHandler):
                 self.send_json({"ok": True, "root": str(ROOT), "runtime_version": RUNTIME_VERSION})
                 return
             if path == "/api/state":
-                self.send_json(state_for_client())
+                # State is replaced atomically. Sample before reading so a
+                # concurrent replacement always triggers another refresh.
+                try:
+                    info = STATE_PATH.stat()
+                    token = f"{info.st_ino}-{info.st_mtime_ns}-{info.st_size}"
+                except FileNotFoundError:
+                    token = ""
+                if token and urllib.parse.parse_qs(parsed.query).get("since") == [token]:
+                    self.send_json({"unchanged": True})
+                else:
+                    self.send_json({**state_for_client(), "file_token": token})
                 return
             if path == "/api/providers":
                 self.send_json(provider_status())

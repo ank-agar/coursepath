@@ -348,8 +348,76 @@ function syncStylePrompt(scope) {
   }
 }
 
+// Only touch lines owned by the control that changed. Rebuilding the prompt
+// here would restore deleted instructions and overwrite edits to the goal.
+function updateLaunchPrompt(prompt, previous, next) {
+  const lines = prompt.split("\n");
+  if (previous.depth !== next.depth) {
+    const goal = lines.indexOf(`- Goal: ${LEARNING_DEPTHS[previous.depth].goal}`);
+    if (goal >= 0) lines[goal] = `- Goal: ${LEARNING_DEPTHS[next.depth].goal}`;
+  }
+  const instructions = (style) => [
+    ...managedInstructionBlocks(style),
+    ...(style.custom ? [`- ${style.custom}`] : []),
+  ];
+  const before = instructions(previous);
+  const after = instructions(next);
+  let marker = lines.lastIndexOf("Teaching instructions:");
+  if (marker >= 0) {
+    for (const line of before) {
+      const index = lines.indexOf(line, marker + 1);
+      if (!after.includes(line) && index >= 0) lines.splice(index, 1);
+    }
+  }
+  const added = after.filter((line) => !before.includes(line) && !lines.includes(line));
+  if (added.length) {
+    if (marker < 0) {
+      const end = lines.lastIndexOf("Start now.");
+      marker = end < 0 ? lines.length : end;
+      if (marker && lines[marker - 1]) lines.splice(marker++, 0, "");
+      lines.splice(marker, 0, "Teaching instructions:", ...(end < 0 ? [] : [""]));
+    }
+    lines.splice(marker + 1, 0, ...added);
+  } else if (marker >= 0 && !lines[marker + 1]) {
+    lines.splice(marker, lines[marker + 1] === "" ? 2 : 1);
+  }
+  return lines.join("\n");
+}
+
+function courseTeachingStyle(courseId) {
+  const style = styleFromPreset();
+  if (!courseId) return style;
+  try {
+    const saved = JSON.parse(localStorage.getItem(`coursepath:teaching:${courseId}`));
+    if (saved && Object.hasOwn(LEARNING_DEPTHS, saved.depth) && saved.features) {
+      style.preset = Object.hasOwn(STYLE_PRESETS, saved.preset) ? saved.preset : "custom";
+      style.depth = saved.depth;
+      for (const [id] of STYLE_FEATURES) style.features[id] = saved.features[id] === true;
+    }
+  } catch { /* Fall back to defaults if local storage is unavailable. */ }
+  return style;
+}
+
+function updateLaunchCounts() {
+  const count = Object.values(state.launchTeachingStyle.features).filter(Boolean).length;
+  el("launchOptionCount").textContent = `· ${count} on`;
+  el("launchPromptCount").textContent = `· ${el("launchPromptPreview").value.length.toLocaleString()} characters`;
+  el("launchPromptWarning").textContent = "";
+}
+
 function styleEditorChanged(scope) {
-  syncStylePrompt(scope);
+  if (scope !== "launch") return syncStylePrompt(scope);
+  const preview = el("launchPromptPreview");
+  const style = collectStyleEditor(scope);
+  preview.value = updateLaunchPrompt(preview.value, state.launchTeachingStyle, style);
+  state.launchTeachingStyle = style;
+  updateLaunchCounts();
+  const courseId = state.activeTopic?.topic.course_id;
+  if (!courseId) return;
+  const { preset, depth, features } = style;
+  try {
+    localStorage.setItem(`coursepath:teaching:${courseId}`, JSON.stringify({ preset, depth, features }));
+  } catch { el("launchPreferenceNote").textContent = "These preferences apply to this lesson only."; }
 }
 
 function styleOptions() {
@@ -380,7 +448,9 @@ function setStyleEditor(scope, value) {
   if (custom) custom.value = style.custom || "";
   preset.onchange = () => {
     if (preset.value !== "custom") {
-      setStyleEditor(scope, styleFromPreset(preset.value));
+      const next = styleFromPreset(preset.value);
+      if (scope === "launch") next.custom = custom.value;
+      setStyleEditor(scope, next);
       styleEditorChanged(scope);
     }
   };
@@ -436,12 +506,24 @@ function escapeHtml(value = "") {
   return String(value).replace(/[&<>'"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" })[char]);
 }
 
-function toast(message) {
+function toast(message, undo = null) {
   const target = el("toast");
   target.textContent = message;
+  if (undo) {
+    const button = document.createElement("button");
+    button.textContent = "Undo";
+    button.onclick = () => {
+      button.disabled = true;
+      undo();
+    };
+    target.append(button);
+  }
   target.classList.add("show");
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => target.classList.remove("show"), 2400);
+  toast.timer = setTimeout(() => {
+    target.classList.remove("show");
+    target.replaceChildren();
+  }, undo ? 7000 : 3000);
 }
 
 async function request(url, options = {}) {
@@ -468,47 +550,69 @@ function statusLegend() {
 }
 
 function renderSidebar() {
-  const courses = state.data?.courses || [];
-  const papers = state.data?.papers || [];
+  const courses = orderedCourses();
+  const papers = state.data.papers;
   el("courseCount").textContent = courses.length;
-  el("courseNav").innerHTML = courses.map((course) => `<button class="nav-item ${state.view.type === "course" && state.view.id === course.id ? "active" : ""}" data-course="${course.id}"><span>${escapeHtml(course.code)}</span><b>${course.metrics.coverage}%</b></button>`).join("") || `<span class="nav-item">No courses yet</span>`;
-  el("paperNav").innerHTML = papers.map((paper) => `<button class="nav-item ${state.view.type === "paper" && state.view.id === paper.id ? "active" : ""}" data-paper="${paper.id}"><span>${escapeHtml(paper.title)}</span><b>${paper.status === "ready" ? "✓" : "…"}</b></button>`).join("") || `<span class="nav-item">No papers yet</span>`;
-  document.querySelectorAll("[data-course]").forEach((button) => button.addEventListener("click", () => navigate("course", button.dataset.course)));
-  document.querySelectorAll("[data-paper]").forEach((button) => button.addEventListener("click", () => navigate("paper", button.dataset.paper)));
+  el("chatCount").textContent = bridgeConversations().filter(chat => !chat.archived).length || "";
+  el("courseNav").innerHTML = courses.map(course => `<button class="nav-item ${state.view.type === "course" && state.view.id === course.id ? "active" : ""}" data-course="${escapeHtml(course.id)}" title="${escapeHtml(course.name)}">
+    ${libraryIcon(isPinned(course) ? "pin" : "course")}<span>${escapeHtml(course.code)}</span><b>${course.metrics.coverage}%</b></button>`).join("") || `<span class="nav-empty">No courses yet</span>`;
+  el("paperNav").innerHTML = papers.map(paper => `<button class="nav-item ${state.view.type === "paper" && state.view.id === paper.id ? "active" : ""}" data-paper="${escapeHtml(paper.id)}" title="${escapeHtml(paper.title)}">${libraryIcon("paper")}<span>${escapeHtml(paper.title)}</span></button>`).join("") || `<span class="nav-empty">No papers yet</span>`;
+  document.querySelectorAll(".sidebar [data-view]").forEach(button => button.classList.toggle("active", state.view.type === button.dataset.view));
+  document.querySelectorAll(".sidebar .nav-item").forEach(button => {
+    if (button.classList.contains("active")) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
 }
 
 function renderHome() {
-  const courses = state.data.courses;
+  const courses = orderedCourses();
   const papers = state.data.papers;
-  const totalPages = courses.reduce((sum, course) => sum + course.page_count, 0);
-  const required = papers.flatMap((paper) => paper.recommendations || []).filter((item) => item.priority === "required").length;
-  main.innerHTML = `
-    <div class="page-heading">
-      <div><h1>Courses</h1><p class="subtitle">Keep your place across focused ChatGPT and Claude study chats.</p></div>
-    </div>
-    <div class="summary-grid">
-      <div class="metric-card"><strong>${courses.length}</strong><span>courses</span></div>
-      <div class="metric-card"><strong>${totalPages.toLocaleString()}</strong><span>indexed pages</span></div>
-      <div class="metric-card"><strong>${required}</strong><span>required sections for papers</span></div>
-    </div>
+  const resume = renderContinue();
+  main.innerHTML = `<div class="overview">
+    ${resume}
     ${courses.length ? `
-      <div class="section-heading"><h2>Your courses</h2>${statusLegend()}</div>
-      <div class="course-grid">${courses.map((course) => `
-        <article class="course-card" data-open-course="${course.id}" tabindex="0">
-          <div class="course-card-top"><div><span class="course-code">${escapeHtml(course.code)}</span><h3>${escapeHtml(course.name)}</h3></div><span class="percentage">${course.metrics.coverage}%</span></div>
-          ${segmentedBar(course)}
-        </article>`).join("")}</div>` : `
-      <div class="empty-state"><h2>Import your first course reader</h2><p>It will be split into trackable page segments and made searchable from fresh Codex chats.</p><button class="button primary" id="emptyImport">Import course</button></div>`}
-    ${papers.length ? `<div class="section-heading"><h2>Research papers</h2><p>Mapped to your course readers.</p></div><div class="paper-list">${papers.map((paper) => paperRow(paper)).join("")}</div>` : ""}
-  `;
-  document.querySelectorAll("[data-open-course]").forEach((card) => card.addEventListener("click", () => navigate("course", card.dataset.openCourse)));
-  document.querySelectorAll("[data-open-paper]").forEach((card) => card.addEventListener("click", () => navigate("paper", card.dataset.openPaper)));
-  el("emptyImport")?.addEventListener("click", () => openImportDialog(courseDialog, el("courseForm"), el("courseFormStatus")));
+      <div class="section-heading">${resume ? "<h2>Courses</h2>" : "<h1>Courses</h1>"}${statusLegend()}</div>
+      <div class="course-grid">${courses.map(course => {
+        const done = course.sections.filter(s => s.status === "mastered").length;
+        const skimmed = course.sections.filter(s => s.status === "covered").length;
+        const studying = course.sections.filter(s => s.status === "studying").length;
+        const counts = [`${done} of ${course.sections.length} done`, skimmed && `${skimmed} skimmed`, studying && `${studying} in progress`].filter(Boolean).join(" · ");
+        const pinLabel = `${isPinned(course) ? "Unpin" : "Pin"} ${course.code}`;
+        return `<div class="library-course">
+          <button class="pin-course" aria-pressed="${isPinned(course)}" title="${escapeHtml(pinLabel)}" aria-label="${escapeHtml(pinLabel)}" data-pin="${escapeHtml(course.id)}">${libraryIcon("pin")}</button>
+          <button class="course-destination" data-course="${escapeHtml(course.id)}">
+            <strong>${escapeHtml(course.code)}</strong>
+            <span class="course-name">${escapeHtml(course.name)}<small>${counts}</small></span>
+            ${segmentedBar(course, false)}
+            <span class="percentage" title="Share of pages skimmed or done">${course.metrics.coverage}%</span>
+          </button></div>`;
+      }).join("")}</div>` : `<div class="empty-state"><h1>Start your library</h1><p>Drop a course PDF here or choose one to import. Coursepath will split it into sections you can study in ChatGPT or Claude.</p><button class="button primary" id="emptyImport">Import course</button></div>`}
+    ${papers.length ? `<div class="section-heading"><h2>Research papers</h2></div><div class="paper-list">${papers.map(paper => {
+      const ready = paper.status === "ready";
+      const required = (paper.recommendations || []).filter(item => item.priority === "required");
+      const done = required.filter(item => courses.find(c => c.id === item.course_id)?.sections.some(s => s.id === item.section_id && s.status === "mastered")).length;
+      const detail = ready ? (required.length ? `${done} of ${required.length} required sections done` : "View study path") : "Prepare analysis";
+      return `<button class="paper-row" data-paper="${escapeHtml(paper.id)}">${libraryIcon("paper")}<span>${escapeHtml(paper.title)}<small>${detail}</small></span>${libraryIcon("forward")}</button>`;
+    }).join("")}</div>` : ""}
+  </div>`;
+  el("emptyImport")?.addEventListener("click", () => el("importCourseButton").click());
 }
 
-function paperRow(paper) {
-  const detail = paper.status === "ready" ? `${paper.recommendations.length} course sections recommended` : "Waiting for a Codex analysis chat";
-  return `<article class="paper-row" data-open-paper="${paper.id}"><div><h3>${escapeHtml(paper.title)}</h3><p>${detail}</p></div><span class="status-pill ${paper.status}">${paper.status === "ready" ? "Mapped" : "Analyze"}</span></article>`;
+const courseFilters = new Map();
+const courseStatuses = ["unstarted", "studying", "covered", "mastered"];
+
+function nextCourseSection(course) {
+  const current = course.sections.filter((section) => section.status === "studying");
+  current.sort((a, b) => (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0));
+  return current[0] || course.sections.find((section) => section.status === "unstarted")
+    || course.sections.find((section) => section.status === "covered");
+}
+
+function latestSectionChat(course, section) {
+  // A single section is already in course order. Avoid scanning the full course for each row.
+  const topic = BridgeUI.sectionsTopic(course.id, [section.id]);
+  const chats = BridgeUI.conversationsForTopic(bridgeConversations(), topic);
+  return BridgeUI.latestActiveConversation(BridgeUI.numberConversations(chats));
 }
 
 function courseSectionList(course) {
@@ -538,41 +642,175 @@ function courseSectionList(course) {
       </div>`;
     }
     previousChapter = chapterNumber || null;
-    return `${chapterHeader}<div class="section-row${chapterNumber ? " has-chapter" : ""}">
-      <div class="section-title"><span class="status-block ${section.status}"></span><div><strong>${escapeHtml(section.title)}</strong><small>PDF pages ${section.start_page}–${section.end_page}${savedChatLabel(BridgeUI.savedChatCountForSection(bridgeConversations(), course.id, section.id, state.data.courses))}</small></div></div>
-      <select class="section-status" data-section="${section.id}" aria-label="Status for ${escapeHtml(section.title)}">
-        ${["unstarted", "studying", "covered", "mastered"].map((status) => `<option value="${status}" ${section.status === status ? "selected" : ""}>${statusLabel(status)}</option>`).join("")}
+    const latest = latestSectionChat(course, section);
+    const count = latest ? BridgeUI.savedChatCountForSection(bridgeConversations(), course.id, section.id, state.data.courses) : 0;
+    const title = escapeHtml(section.title);
+    return `${chapterHeader}<div class="section-row${chapterNumber ? " has-chapter" : ""}" tabindex="-1" role="group" aria-label="${title}">
+      <div class="section-title"><span class="status-block ${section.status}" aria-hidden="true"></span><div><strong>${title}</strong><small><a class="section-page-link" href="/api/courses/${encodeURIComponent(course.id)}/pdf#page=${Number(section.start_page)}" target="_blank" title="Open the reader at page ${Number(section.start_page)}">PDF pages ${section.start_page}–${section.end_page}</a>${savedChatLabel(count)}</small></div></div>
+      <select class="section-status" data-section="${escapeHtml(section.id)}" aria-label="Status for ${title}">
+        ${courseStatuses.map((status) => `<option value="${status}" ${section.status === status ? "selected" : ""}>${statusLabel(status)}</option>`).join("")}
       </select>
-      <div class="section-actions"><button class="button ghost small" data-study-section="${section.id}">Study this section</button></div>
+      <div class="section-actions">
+        ${latest ? `<button class="button ghost small" data-open-conversation="${escapeHtml(latest.id)}" aria-label="Open chat for ${title} · latest in ${BridgeUI.providerLabel(latest.provider)}">Open chat</button>` : ""}
+        <button class="button ghost small" data-study-section="${escapeHtml(section.id)}" aria-label="Study ${title}">Study</button>
+      </div>
     </div>`;
   }).join("");
 }
 
+function bindCourseFilters(course) {
+  const search = el("courseSearch");
+  const status = el("courseStatusFilter");
+  const saved = courseFilters.get(course.id);
+  search.value = saved?.query || "";
+  status.value = saved?.status || "";
+  const list = el("courseSections");
+  const chapters = list.querySelectorAll(".course-chapter");
+  let chapter = null;
+  const rows = [...list.querySelectorAll(".section-row")].map((row, i) => {
+    const section = course.sections[i];
+    const previous = row.previousElementSibling;
+    if (previous?.classList.contains("course-chapter")) chapter = previous;
+    if (!row.classList.contains("has-chapter")) chapter = null;
+    const text = [section.chapter_number, section.chapter_title, section.title].join(" ").toLowerCase();
+    return { row, chapter, section, text };
+  });
+
+  function filterSections(event) {
+    courseFilters.set(course.id, { query: search.value, status: status.value });
+    const query = search.value.trim().toLowerCase();
+    const page = Number(query.match(/^(?:p(?:age)?\.?\s*)?(\d+)$/)?.[1]);
+    let count = 0;
+    const visibleChapters = new Set();
+    rows.forEach(({ row, chapter, section, text }) => {
+      const matches = (!status.value || section.status === status.value)
+        && (text.includes(query) || (section.start_page <= page && page <= section.end_page));
+      if (row.hidden === matches) row.hidden = !matches;
+      if (matches) {
+        count++;
+        if (chapter) visibleChapters.add(chapter);
+      }
+    });
+    chapters.forEach((heading) => { heading.hidden = !visibleChapters.has(heading); });
+    el("courseResultCount").textContent = query || status.value ? `${count} of ${rows.length}` : `${count}`;
+    el("courseNoResults").hidden = count > 0;
+    el("courseClearFilters").hidden = !query && !status.value;
+    if (event) {
+      const offset = list.getBoundingClientRect().top - search.closest(".course-tools").getBoundingClientRect().bottom;
+      if (offset < 0) main.scrollTop += offset;
+    }
+  }
+  function clearFilters() {
+    search.value = "";
+    status.value = "";
+    filterSections();
+  }
+  search.addEventListener("input", filterSections);
+  status.addEventListener("change", filterSections);
+  el("courseClearFilters").addEventListener("click", () => {
+    clearFilters();
+    search.focus();
+  });
+  filterSections();
+}
+
+window.coursepathShowSection = (sectionId) => {
+  const row = el("courseSections")?.querySelector(`[data-section="${CSS.escape(sectionId)}"]`)?.closest(".section-row");
+  if (!row) return false;
+  if (row.hidden) el("courseClearFilters").click();
+  row.focus({ preventScroll: true });
+  row.scrollIntoView({ block: "center", behavior: "instant" });
+  return true;
+};
+
 function renderCourse(course) {
-  main.innerHTML = `
-    <div class="page-heading"><div><h1>${escapeHtml(course.name)}</h1><p class="subtitle">${escapeHtml(course.code)} · ${course.page_count} PDF pages · ${course.sections.length} sections</p></div></div>
-    <section class="course-hero"><div class="course-hero-grid"><div>${segmentedBar(course, false)}</div><div class="hero-stats"><div class="hero-stat"><strong>${course.metrics.coverage}%</strong><span>skimmed or done</span></div><div class="hero-stat"><strong>${course.metrics.mastery}%</strong><span>done</span></div></div></div></section>
-    <div class="action-strip">
-      <button class="button primary" id="prepareStudy">Prepare study chat</button>
-      <label class="pages-control">about <input id="studyPages" type="number" min="1" max="100" value="10" /> pages</label>
+  const next = nextCourseSection(course);
+  const chat = next?.status === "studying" && latestSectionChat(course, next);
+  const action = chat ? "Resume chat" : ({ studying: "Resume", unstarted: "Study next", covered: "Review" })[next?.status];
+  const active = document.activeElement;
+  const sameCourse = el("courseSections")?.dataset.courseId === course.id;
+  const pages = sameCourse ? el("studyPages")?.value : null;
+  main.innerHTML = `<div class="course-detail">
+    <div class="page-heading">
+      <div><h1>${escapeHtml(course.name)}</h1><p class="subtitle">${escapeHtml(course.code)} · ${course.page_count} PDF pages · ${course.sections.length} sections</p></div>
       <a class="button ghost" href="/api/courses/${encodeURIComponent(course.id)}/pdf" target="_blank">Open reader</a>
     </div>
-    <div class="section-heading"><h2>Course map</h2>${statusLegend()}</div>
-    <div class="section-list">${courseSectionList(course)}</div>
-  `;
-  el("prepareStudy").addEventListener("click", () => prepareStudy(course.id, Number(el("studyPages").value || 10)));
-  document.querySelectorAll(".section-status").forEach((select) => select.addEventListener("change", async () => {
+    <div class="course-progress">${segmentedBar(course)}${statusLegend()}</div>
+    ${next ? `<section class="course-hero">
+      <div class="course-next">
+        <div><strong>${escapeHtml(next.title)}</strong><small>${statusLabel(next.status)} · PDF pages ${next.start_page}–${next.end_page}</small></div>
+        <button class="button primary" ${chat ? `data-open-conversation="${escapeHtml(chat.id)}"` : `data-study-section="${escapeHtml(next.id)}"`} aria-label="${action} · ${escapeHtml(next.title)}">${action}</button>
+      </div>
+      <form class="course-batch">
+        <label class="pages-control">About <input id="studyPages" type="number" min="1" max="100" value="${escapeHtml(pages ?? 10)}" required /> pages</label>
+        <button class="button ghost" id="prepareStudy">Prepare study chat</button>
+      </form>
+    </section>` : ""}
+    <div class="course-tools">
+      <h2>Course map <span id="courseResultCount" role="status"></span></h2>
+      <input type="search" id="courseSearch" placeholder="Find a section, chapter or page" aria-label="Find a section, chapter or page" aria-controls="courseSections" />
+      <select id="courseStatusFilter" aria-label="Filter sections by status" aria-controls="courseSections">
+        <option value="">All statuses</option>
+        ${courseStatuses.map((status) => `<option value="${status}">${statusLabel(status)}</option>`).join("")}
+      </select>
+      <button class="button ghost small" id="courseClearFilters" hidden>Clear filters</button>
+    </div>
+    <div class="section-list" id="courseSections" data-course-id="${escapeHtml(course.id)}">${courseSectionList(course)}</div>
+    <p id="courseNoResults" hidden>${course.sections.length ? "No sections match these filters." : "No sections in this course."}</p>
+  </div>`;
+  bindCourseFilters(course);
+  if (sameCourse && active) {
+    if (active.id === "courseSearch") {
+      el("courseSearch").focus({ preventScroll: true });
+      el("courseSearch").setSelectionRange(active.selectionStart, active.selectionEnd);
+    } else if (active.dataset.section) {
+      const select = main.querySelector(`[data-section="${CSS.escape(active.dataset.section)}"]`);
+      (select && !select.closest(".section-row").hidden ? select : el("courseStatusFilter")).focus({ preventScroll: true });
+    } else if (["courseStatusFilter", "studyPages"].includes(active.id)) {
+      el(active.id)?.focus({ preventScroll: true });
+    }
+  }
+  main.querySelector(".course-batch")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    prepareStudy(course.id, Number(el("studyPages").value));
+  });
+  el("courseSections").addEventListener("change", async (event) => {
+    const select = event.target.closest(".section-status");
+    if (!select) return;
+    const before = course.sections.find((section) => section.id === select.dataset.section).status;
+    const after = select.value;
+    const path = `/api/courses/${encodeURIComponent(course.id)}/sections/${encodeURIComponent(select.dataset.section)}`;
+    const saveStatus = (status, expected_status) => request(path, {
+      method: "POST", headers: JSON_HEADERS, body: JSON.stringify({status, expected_status}),
+    });
+    select.disabled = true;
     try {
-      await request(`/api/courses/${encodeURIComponent(course.id)}/sections/${encodeURIComponent(select.dataset.section)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: select.value }) });
-      await loadState(true);
-      toast("Progress updated");
-    } catch (error) { toast(error.message); }
-  }));
-  document.querySelectorAll("[data-study-section]").forEach((button) => button.addEventListener("click", () => {
+      await saveStatus(after, before);
+      await loadState();
+      toast(`Marked ${statusLabel(after)}`, async () => {
+        try {
+          await saveStatus(before, after);
+          toast("Progress restored");
+        } catch (error) { toast(error.message); }
+        await loadState();
+      });
+    } catch (error) {
+      select.value = before;
+      toast(error.message);
+      await loadState();
+    } finally { select.disabled = false; }
+  });
+  main.querySelector(".course-detail").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-study-section], [data-open-conversation]");
+    if (!button) return;
+    if (button.dataset.openConversation) return openSavedConversation(button.dataset.openConversation);
     const section = course.sections.find((item) => item.id === button.dataset.studySection);
-    prepareStudy(course.id, section.end_page - section.start_page + 1, [section.id]);
-  }));
+    if (section) prepareStudy(course.id, section.end_page - section.start_page + 1, [section.id]);
+  });
 }
+
+let paperPathView = null;
+let paperPathObserver = null;
 
 function renderPaper(paper) {
   const recommendations = paper.recommendations || [];
@@ -627,12 +865,33 @@ function renderPaper(paper) {
       button.textContent = "Start study session";
     }
   }));
-  if (paperFlowResizeHandler) window.removeEventListener("resize", paperFlowResizeHandler);
-  if (recommendations.length) {
-    paperFlowResizeHandler = () => drawPaperPathEdges(recommendations);
-    window.addEventListener("resize", paperFlowResizeHandler, { passive: true });
-    requestAnimationFrame(paperFlowResizeHandler);
-  }
+  paperPathObserver?.disconnect();
+  paperFlowResizeHandler = null;
+  const path = main.querySelector(".paper-path-section");
+  if (!path) return;
+  const controls = path.querySelectorAll("[data-path-mode]");
+  paperFlowResizeHandler = () => {
+    if (!path.isConnected) {
+      paperPathObserver.disconnect();
+      paperFlowResizeHandler = null;
+      return;
+    }
+    const view = paperPathView || (path.clientWidth < 680 ? "list" : "graph");
+    if (path.dataset.pathView !== view) {
+      path.dataset.pathView = view;
+      controls.forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.pathMode === view)));
+    }
+    if (view === "graph") drawPaperPathEdges(recommendations);
+  };
+  controls.forEach((button) => button.addEventListener("click", () => {
+    paperPathView = button.dataset.pathMode;
+    paperFlowResizeHandler();
+  }));
+  // The sidebar can change the available width without resizing the window.
+  paperPathObserver = new ResizeObserver(paperFlowResizeHandler);
+  paperPathObserver.observe(path);
+  paperPathObserver.observe(path.querySelector(".paper-flowchart-canvas"));
+  paperFlowResizeHandler();
 }
 
 function recommendationContext(item) {
@@ -643,13 +902,6 @@ function recommendationContext(item) {
 
 function paperStudyStages(recommendations) {
   const bySection = new Map(recommendations.map((item) => [item.section_id, item]));
-  const courseOrder = new Map();
-  recommendations.forEach((item) => {
-    if (!courseOrder.has(item.course_id)) courseOrder.set(item.course_id, []);
-    courseOrder.get(item.course_id).push(item);
-  });
-  courseOrder.forEach((items) => items.sort((a, b) => Number(a.start_page || 0) - Number(b.start_page || 0)));
-
   const cache = new Map();
   const stageFor = (item, visiting = new Set()) => {
     if (cache.has(item.section_id)) return cache.get(item.section_id);
@@ -660,16 +912,9 @@ function paperStudyStages(recommendations) {
     }
     if (visiting.has(item.section_id)) return 1;
     const nextVisiting = new Set(visiting).add(item.section_id);
-    const dependencyIds = Array.isArray(item.depends_on) ? item.depends_on : [];
+    const dependencyIds = effectiveDependencyIds(item, recommendations);
     const dependencies = dependencyIds.map((id) => bySection.get(id)).filter(Boolean);
-    if (dependencies.length) {
-      const stage = 1 + Math.max(...dependencies.map((dependency) => stageFor(dependency, nextVisiting)));
-      cache.set(item.section_id, stage);
-      return stage;
-    }
-    const siblings = courseOrder.get(item.course_id) || [];
-    const index = siblings.indexOf(item);
-    const stage = index > 0 ? stageFor(siblings[index - 1], nextVisiting) + 1 : 1;
+    const stage = 1 + Math.max(0, ...dependencies.map((dependency) => stageFor(dependency, nextVisiting)));
     cache.set(item.section_id, stage);
     return stage;
   };
@@ -693,8 +938,8 @@ function dependencyLabel(sectionId, recommendations) {
 }
 
 function effectiveDependencyIds(item, recommendations) {
-  const explicit = Array.isArray(item.depends_on) ? item.depends_on.filter(Boolean) : [];
-  if (explicit.length) return explicit;
+  // An empty array explicitly means independent. Only infer order for older plans.
+  if (Array.isArray(item.depends_on)) return item.depends_on.filter(Boolean);
   const siblings = recommendations
     .filter((candidate) => candidate.course_id === item.course_id)
     .sort((a, b) => Number(a.start_page || 0) - Number(b.start_page || 0));
@@ -702,52 +947,48 @@ function effectiveDependencyIds(item, recommendations) {
   return index > 0 ? [siblings[index - 1].section_id] : [];
 }
 
-function paperPathNode(item, recommendations, position) {
+function paperPathNode(item, recommendations) {
   const { course, section } = recommendationContext(item);
   const courseCode = course?.code || item.course_id;
   const sectionTitle = section?.title || item.section_id;
   const status = section?.status || "unstarted";
+  const priority = escapeHtml(item.priority || "helpful");
   const action = status === "mastered" ? "Review this section" : status === "covered" ? "Practice this section" : "Start study session";
-  return `<button type="button" class="paper-path-node ${escapeHtml(item.priority || "helpful")}" style="left:${position.x}px;top:${position.y}px" data-flow-node="${escapeHtml(item.section_id)}" data-paper-study-course="${escapeHtml(item.course_id)}" data-paper-study-section="${escapeHtml(item.section_id)}" aria-label="${escapeHtml(`${action}: ${courseCode} ${sectionTitle}, PDF pages ${item.start_page} through ${item.end_page}`)}">
-    <span class="path-node-top"><span class="path-course">${escapeHtml(courseCode)}</span><span class="path-priority ${escapeHtml(item.priority || "helpful")}">${escapeHtml(item.priority || "helpful")}</span></span>
+  const dependencies = effectiveDependencyIds(item, recommendations).map((id) => dependencyLabel(id, recommendations));
+  const concepts = Array.isArray(item.concepts) ? item.concepts.filter(Boolean) : [];
+  const detailId = `path-detail-${escapeHtml(item.section_id)}`;
+  return `<button type="button" class="paper-path-node ${priority}" data-flow-node="${escapeHtml(item.section_id)}" data-paper-study-course="${escapeHtml(item.course_id)}" data-paper-study-section="${escapeHtml(item.section_id)}" aria-label="${escapeHtml(`${action}: ${courseCode} ${sectionTitle}, PDF pages ${item.start_page} through ${item.end_page}, ${statusLabel(status)}`)}, ${priority}" aria-describedby="${detailId}">
+    <span class="path-node-top"><span class="path-course">${escapeHtml(courseCode)}</span><span class="path-priority ${priority}">${priority}</span></span>
     <strong>${escapeHtml(sectionTitle)}</strong>
     <span class="path-pages">PDF pages ${item.start_page}–${item.end_page}</span>
-    <span class="path-reason">${escapeHtml(item.reason || "Recommended background for this paper.")}</span>
+    <span class="path-details" id="${detailId}">
+      <span class="path-reason">${escapeHtml(item.reason || "Recommended background for this paper.")}</span>
+      ${concepts.length ? `<span class="path-concepts">${escapeHtml(concepts.join(" · "))}</span>` : ""}
+      ${dependencies.length ? `<span class="path-dependency">After ${escapeHtml(dependencies.join(" · "))}</span>` : ""}
+    </span>
     <span class="path-node-footer"><span class="path-status ${status}">${escapeHtml(statusLabel(status))}</span><span class="path-action">${escapeHtml(action)}</span></span>
   </button>`;
 }
 
 function paperStudyPath(recommendations) {
   const stages = paperStudyStages(recommendations);
-  const nodeWidth = 226;
-  const nodeHeight = 132;
-  const columnGap = 104;
-  const rowGap = 16;
-  const canvasPadding = 14;
-  const labelHeight = 38;
-  const maxRows = Math.max(...stages.map(({ items }) => items.length), 1);
-  const canvasWidth = canvasPadding * 2 + stages.length * nodeWidth + Math.max(0, stages.length - 1) * columnGap;
-  const canvasHeight = labelHeight + canvasPadding * 2 + maxRows * nodeHeight + Math.max(0, maxRows - 1) * rowGap;
-  const nodes = [];
-  const labels = [];
-  stages.forEach(({ items }, stageIndex) => {
-    const x = canvasPadding + stageIndex * (nodeWidth + columnGap);
-    const occupiedHeight = items.length * nodeHeight + Math.max(0, items.length - 1) * rowGap;
-    const availableHeight = maxRows * nodeHeight + Math.max(0, maxRows - 1) * rowGap;
-    const startY = labelHeight + canvasPadding + (availableHeight - occupiedHeight) / 2;
-    labels.push(`<div class="flowchart-stage-label" style="left:${x}px;top:0;width:${nodeWidth}px"><strong>${stageIndex === 0 ? "Start with foundations" : `Next · step ${stageIndex + 1}`}</strong></div>`);
-    items.forEach((item, rowIndex) => {
-      nodes.push(paperPathNode(item, recommendations, { x, y: startY + rowIndex * (nodeHeight + rowGap) }));
-    });
-  });
+  const count = recommendations.length;
   return `<section class="paper-path-section">
-    <div class="section-heading"><div><h2>Study path</h2><p>Follow the connecting lines. Unconnected starting nodes can be learned in either order.</p></div><p>${recommendations.length} section${recommendations.length === 1 ? "" : "s"}</p></div>
+    <div class="section-heading">
+      <div><h2>Study path</h2><p>${count} section${count === 1 ? "" : "s"} · ${stages.length} step${stages.length === 1 ? "" : "s"}</p></div>
+      <div class="path-mode" role="group" aria-label="Study path view">
+        <button type="button" data-path-mode="graph">Graph</button>
+        <button type="button" data-path-mode="list">List</button>
+      </div>
+    </div>
     <div class="path-legend" aria-label="Priority legend"><span><i class="required"></i>Required</span><span><i class="helpful"></i>Helpful</span><span><i class="optional"></i>Optional</span></div>
     <div class="paper-path-scroll">
-      <div class="paper-flowchart-canvas" style="width:${canvasWidth}px;height:${canvasHeight}px" role="list" aria-label="Paper prerequisite dependency flowchart">
-        <svg class="paper-flowchart-edges" width="${canvasWidth}" height="${canvasHeight}" aria-hidden="true"><defs><marker id="paper-flow-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z"></path></marker></defs></svg>
-        ${labels.join("")}
-        ${nodes.join("")}
+      <div class="paper-flowchart-canvas">
+        <svg class="paper-flowchart-edges" width="100%" height="100%" aria-hidden="true"><defs><marker id="paper-flow-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z"></path></marker></defs></svg>
+        ${stages.map(({ items }, index) => `<section class="path-stage">
+          <h3 class="flowchart-stage-label">Step ${index + 1}${items.length > 1 ? " · Any order" : ""}</h3>
+          <div class="path-stage-items">${items.map((item) => paperPathNode(item, recommendations)).join("")}</div>
+        </section>`).join("")}
       </div>
     </div>
   </section>`;
@@ -759,6 +1000,7 @@ function drawPaperPathEdges(recommendations) {
   if (!canvas || !svg) return;
   svg.querySelectorAll(".flowchart-edge").forEach((path) => path.remove());
   const elements = new Map([...canvas.querySelectorAll("[data-flow-node]")].map((node) => [node.dataset.flowNode, node]));
+  const gutterY = canvas.querySelector(".path-stage-items").offsetTop - 8;
   recommendations.forEach((item) => {
     const target = elements.get(item.section_id);
     if (!target) return;
@@ -767,12 +1009,18 @@ function drawPaperPathEdges(recommendations) {
       if (!source) return;
       const startX = source.offsetLeft + source.offsetWidth;
       const startY = source.offsetTop + source.offsetHeight / 2;
-      const endX = target.offsetLeft;
+      const endX = target.offsetLeft - 6;
       const endY = target.offsetTop + target.offsetHeight / 2;
-      const bend = Math.max(58, (endX - startX) * 0.46);
+      const midX = (startX + endX) / 2;
+      // Route longer connections above intervening cards.
+      const adjacent = source.closest(".path-stage").nextElementSibling === target.closest(".path-stage");
+      const curve = adjacent
+        ? `C ${midX} ${startY}, ${midX} ${endY}, ${endX} ${endY}`
+        : `C ${startX + 36} ${startY}, ${startX} ${gutterY}, ${startX + 40} ${gutterY}
+           H ${endX - 40} C ${endX} ${gutterY}, ${endX - 32} ${endY}, ${endX} ${endY}`;
       const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
       path.setAttribute("class", "flowchart-edge");
-      path.setAttribute("d", `M ${startX} ${startY} C ${startX + bend} ${startY}, ${endX - bend} ${endY}, ${endX - 8} ${endY}`);
+      path.setAttribute("d", `M ${startX} ${startY} ${curve}`);
       path.setAttribute("marker-end", "url(#paper-flow-arrow)");
       svg.appendChild(path);
     });
@@ -1356,7 +1604,11 @@ function render() {
   main.dataset.layout = state.view.type === "paper" ? "paper" : state.view.type === "thread" ? "thread" : "standard";
   if (state.view.type !== "thread") delete main.dataset.threadId;
   renderSidebar();
-  document.querySelectorAll("[data-view='home']").forEach((button) => button.classList.toggle("active", state.view.type === "home"));
+  if (state.view.type !== "paper") {
+    paperPathObserver?.disconnect();
+    paperFlowResizeHandler = null;
+  }
+  if (state.view.type === "chats") return renderChatLibrary();
   if (state.view.type === "course") {
     const course = state.data.courses.find((item) => item.id === state.view.id);
     if (course) return renderCourse(course);
@@ -1375,9 +1627,12 @@ function render() {
 }
 
 function navigate(type, id = null) {
-  state.view = { type, id };
-  render();
-  main.scrollTo({ top: 0, behavior: "smooth" });
+  if (state.view.type !== type || state.view.id !== id) {
+    previousViews.push(currentLocation());
+    if (previousViews.length > 80) previousViews.shift();
+    nextViews.length = 0;
+  }
+  visitLocation({type, id});
 }
 
 let stateLoadInFlight = null;
@@ -1390,8 +1645,10 @@ async function loadState(silent = false) {
   }
   const task = (async () => {
     try {
-      const data = await request("/api/state");
-      const changeToken = data.revision ?? data.updated_at;
+      const token = silent && !state.offline && state.data?.file_token;
+      const data = await request(token ? "/api/state?since=" + encodeURIComponent(token) : "/api/state");
+      if (data.unchanged) return state.data;
+      const changeToken = data.file_token || (data.revision ?? data.updated_at);
       const changed = changeToken !== state.lastRevision;
       state.data = data;
       state.lastRevision = changeToken;
@@ -1426,9 +1683,20 @@ async function loadState(silent = false) {
   finally { if (stateLoadInFlight === task) stateLoadInFlight = null; }
 }
 
+let studyRequest = null;
+el("preparingStudy").addEventListener("close", () => {
+  if (!el("preparingStudy").open) studyRequest?.abort();
+});
+
 async function prepareStudy(courseId, pages, sectionIds = [], studyContext = null) {
+  if (studyRequest) return;
+  const busy = el("preparingStudy");
+  studyRequest = new AbortController();
   try {
-    const result = await request("/api/sessions/prepare", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ course_id: courseId, pages, include_review: true, section_ids: sectionIds, study_context: studyContext }) });
+    busy.showModal();
+    const result = await request("/api/sessions/prepare", { method: "POST", signal: studyRequest.signal, headers: JSON_HEADERS, body: JSON.stringify({ course_id: courseId, pages, include_review: true, section_ids: sectionIds, study_context: studyContext }) });
+    if (!busy.open) return;
+    busy.close();
     const course = state.data.courses.find((item) => item.id === courseId);
     showHandoff(result.prompt, "Study chat ready", {
       title: studyChatTitle(course, result.sections),
@@ -1450,7 +1718,12 @@ async function prepareStudy(courseId, pages, sectionIds = [], studyContext = nul
       studyContext: BridgeUI.bridgeStudyContext(studyContext),
     });
     await loadState(true);
-  } catch (error) { toast(error.message); }
+  } catch (error) {
+    if (error.name !== "AbortError") toast(error.message);
+  } finally {
+    studyRequest = null;
+    busy.close();
+  }
 }
 
 function studyChatTitle(course, sections = []) {
@@ -1476,47 +1749,85 @@ function studyChatTitle(course, sections = []) {
   return `${code} study`;
 }
 
+function conceptLessonPrompt(active) {
+  const paper = state.data.papers.find((item) => item.id === active.topic.paper_id);
+  return [
+    `Teach me ${active.topic.concept} from general knowledge.`,
+    `- Goal: ${LEARNING_DEPTHS["full-course"].goal}`,
+    active.reason && `- Why I need it: ${active.reason}`,
+    paper?.title && `- Related paper: ${paper.title}`,
+    paper?.paper_summary && `- Paper context: ${paper.paper_summary.slice(0, 600)}`,
+    "\nTeach one idea at a time, pause for my answers and diagnose misconceptions. This is a standalone topic outside the course reader.",
+    "\nStart now.",
+  ].filter(Boolean).join("\n");
+}
+
+function renderLaunchScope(title, metadata) {
+  const topic = state.activeTopic?.topic;
+  const { sections, course } = topicSections(topic);
+  const list = el("launchSections");
+  list.open = false;
+  list.hidden = sections.length < 2;
+  list.querySelector("summary").textContent = `View all ${sections.length} sections`;
+  list.querySelector("ul").innerHTML = sections.map((section) =>
+    `<li>${escapeHtml(section.title)} · pp. ${escapeHtml(section.start_page)}–${escapeHtml(section.end_page)}</li>`
+  ).join("");
+  const first = sections[0]?.title;
+  el("handoffTitle").textContent = first
+    ? first + (sections.length > 1 ? ` + ${sections.length - 1} more` : "")
+    : topic?.concept || title;
+  el("handoffSubtitle").textContent = course
+    ? [course.code || course.name, metadata.excerpt_page_label, state.activeTopic.studyContext?.paper_title].filter(Boolean).join(" · ")
+    : topic ? "Standalone topic · No PDF required" : metadata.title || "Copy this prompt into Codex.";
+}
+
 function showHandoff(prompt, title = "Ready for Codex", metadata = {}, studyTopic = null) {
   state.activeHandoff = { prompt, basePrompt: prompt, title: metadata.title || title, ...metadata };
   state.activeTopic = studyTopic?.topic ? studyTopic : null;
   state.showArchivedChats = false;
   state.pendingUnlinkId = null;
-  el("handoffSubtitle").textContent = "Choose a teaching style, then start the lesson.";
+  renderLaunchScope(title, metadata);
+  el("launchPreferences").hidden = !state.activeTopic;
+  el("launchOptions").open = false;
+  el("launchPreferenceNote").textContent = state.activeTopic?.topic.course_id
+    ? "Style, depth and checkboxes are saved on this device for this course. Extra instructions apply once."
+    : "These choices apply to this lesson only.";
+  el("copyHandoff").textContent = "Copy prompt";
   el("threadPurpose").value = "";
   el("attachChatUrl").value = "";
   el("attachChatDetails").open = false;
   el("handoffChatHistory")?.removeAttribute("open");
-  el("handoffPromptDetails")?.removeAttribute("open");
+  el("handoffPromptDetails").open = !state.activeTopic;
   el("handoffProgress")?.removeAttribute("open");
-  el("manualHandoffDetails")?.removeAttribute("open");
-  el("handoffOtherOptions")?.removeAttribute("open");
+  el("handoffProgress").replaceChildren();
   el("browserChatStatus").textContent = "";
-  state.launchTeachingStyle ||= styleFromPreset("my-learning-style");
-  el("handoffTitle").textContent = title;
-  el("handoffPrompt").value = prompt;
+  state.launchTeachingStyle = courseTeachingStyle(state.activeTopic?.topic.course_id);
   const attachment = el("handoffAttachment");
   const hasExcerpt = Boolean(metadata.excerpt_pdf_path);
   attachment.hidden = !hasExcerpt;
   el("handoffPdfName").textContent = metadata.excerpt_pdf_name || "Lesson excerpt.pdf";
-  el("handoffPdfPages").textContent = metadata.excerpt_page_label || "Assigned pages";
+  el("handoffPdfPages").textContent = metadata.excerpt_page_count
+    ? `${metadata.excerpt_page_count} page${metadata.excerpt_page_count === 1 ? "" : "s"} in the excerpt`
+    : metadata.excerpt_page_label || "Assigned pages";
   el("revealHandoffPdf").disabled = !hasExcerpt;
-  el("handoffCopyNote").textContent = hasExcerpt
-    ? "For a website or mobile chat: copy the prompt, show the lesson PDF in Finder, then drag the PDF into ChatGPT or Claude and paste the prompt."
-    : metadata.excerpt_error
-      ? `Coursepath could not make the lesson PDF: ${metadata.excerpt_error}`
-      : "Copy this prompt to use it outside Coursepath.";
+  el("revealHandoffPdf").textContent = window.webkit?.messageHandlers?.revealFile ? "Show in Finder" : "Open PDF";
+  el("launchPdfError").textContent = metadata.excerpt_error
+    ? `No excerpt available. Attach the assigned pages yourself. ${metadata.excerpt_error}` : "";
   setStyleEditor("launch", state.launchTeachingStyle);
-  const providerPrompt = String(metadata.portable_prompt || prompt).trim();
+  const providerPrompt = metadata.portable_prompt || (state.activeTopic?.topic.kind === "concept"
+    ? conceptLessonPrompt(state.activeTopic) : prompt);
   const ending = splitPromptTerminator(providerPrompt);
   const depthAwarePrompt = applyLearningDepthGoal(ending.prompt, state.launchTeachingStyle);
-  el("launchPromptPreview").value = [
+  el("launchPromptPreview").value = state.activeTopic ? [
     depthAwarePrompt,
     teachingPrompt(state.launchTeachingStyle, false),
     ending.hasTerminator ? "Start now." : "",
-  ].filter(Boolean).join("\n\n");
+  ].filter(Boolean).join("\n\n") : prompt;
+  updateLaunchCounts();
   renderBrowserChatChoices();
   renderTopicProgress();
   handoffDialog.showModal();
+  handoffDialog.querySelector(".handoff-card").scrollTop = 0;
   if (state.activeTopic) loadBridgeStatus();
 }
 
@@ -1694,19 +2005,23 @@ function renderBrowserChatChoices() {
   );
   const latest = BridgeUI.latestActiveConversation(conversations);
   const pill = el("bridgeChoiceStatus");
-  pill.textContent = paired ? "Recommended" : unavailable ? "Extension unavailable" : state.bridge ? "Extension not paired" : "Checking extension…";
+  pill.textContent = paired ? "Extension paired" : unavailable ? "Extension unavailable" : state.bridge ? "Manual setup" : "Checking extension…";
   pill.classList.toggle("ready", paired);
-  const pairedNote = active.topic.kind === "concept"
-    ? "Coursepath will add the lesson prompt to a new chat. Review it there, then press Send."
-    : "Coursepath will add the lesson prompt and PDF to a new chat. Review it there, then press Send.";
-  el("browserChatNote").textContent = paired ? pairedNote : unavailable ? BridgeUI.COPY.unavailableNote : BridgeUI.COPY.unpairedNote;
+  const needsPdf = active.topic.kind === "sections";
+  const pairedNote = needsPdf
+    ? "The extension uploads the excerpt to your chosen provider immediately and fills in the prompt. Review it before you press Send."
+    : "The extension fills in the prompt. Review it before you press Send.";
+  const manualNote = needsPdf
+    ? "Open the PDF first. Then choose a chat, attach the PDF and paste the copied prompt."
+    : "Choose a chat, then paste the copied prompt and press Send.";
+  el("browserChatNote").textContent = !state.bridge ? "Checking how to prepare your chat…" : paired ? pairedNote : manualNote;
   el("openBridgeSetup").hidden = paired || !state.bridge;
   el("contextGuidance").textContent = BridgeUI.COPY.contextGuidance;
   el("attachChatHelp").textContent = BridgeUI.COPY.attachHelp;
   const freshButtons = [preferred, BridgeUI.otherProvider(preferred)].map((provider) => {
     const label = BridgeUI.providerLabel(provider);
-    const title = paired ? `Open a new ${label} chat prepared by Coursepath Bridge` : "Pair the browser extension in Accounts first";
-    return `<button class="button provider-button${provider === preferred ? " primary" : ""}" type="button" data-fresh-provider="${provider}" title="${escapeHtml(title)}" ${paired ? "" : "disabled"}>Start fresh in ${label}</button>`;
+    const action = paired ? `Start fresh in ${label}` : `Copy &amp; open ${label}`;
+    return `<button class="button provider-button${provider === preferred ? " primary" : ""}" type="button" data-fresh-provider="${provider}" ${state.bridge && !active.launching ? "" : "disabled"}>${action}</button>`;
   });
   const continueButton = latest
     ? `<button class="button provider-button continue-chat-button" type="button" data-open-conversation="${escapeHtml(latest.id)}" title="${escapeHtml(latest.url)}">Continue existing chat: Thread ${latest.number} in ${BridgeUI.providerLabel(latest.provider)}</button>`
@@ -1776,6 +2091,7 @@ function renderSavedChats(numbered = null) {
 }
 
 function setBrowserChatStatus(message) {
+  if (!handoffDialog.open) return toast(message);
   el("browserChatStatus").textContent = message;
 }
 
@@ -1788,13 +2104,63 @@ async function refreshAfterBridgeChange() {
   }
 }
 
+function showPromptWarning(message) {
+  el("handoffPromptDetails").open = true;
+  el("launchPromptWarning").textContent = message;
+  const preview = el("launchPromptPreview");
+  preview.focus();
+  preview.select();
+}
+
+function visibleLaunchPrompt(forExtension = false) {
+  const preview = el("launchPromptPreview");
+  const prompt = forExtension ? preview.value.trim() : preview.value;
+  if (!prompt.trim()) {
+    showPromptWarning("Enter a lesson prompt first.");
+    return "";
+  }
+  if (forExtension && prompt.length > 30_000) {
+    showPromptWarning("Shorten the prompt to 30,000 characters for the extension or use Copy prompt.");
+    return "";
+  }
+  if (forExtension && (/(?:\/(?:Users|Volumes|private|var|tmp)\/\S+|\b[A-Za-z]:\\|\bAGENTS\.md\b)/i.test(prompt) ||
+      /^Start the prepared Coursepath[\s\S]*Teaching instructions:/.test(prompt))) {
+    showPromptWarning("Remove local file references before sending the prompt to the extension.");
+    return "";
+  }
+  if (preview.value !== prompt) preview.value = prompt;
+  updateLaunchCounts();
+  return prompt;
+}
+
+async function copyLaunchPrompt() {
+  const visiblePrompt = visibleLaunchPrompt();
+  if (!visiblePrompt) return false;
+  try {
+    await navigator.clipboard.writeText(visiblePrompt);
+    return true;
+  } catch {
+    showPromptWarning("Automatic copying failed. Copy the selected prompt manually.");
+    return false;
+  }
+}
+
+async function openManualBrowserChat(provider, active) {
+  if (!await copyLaunchPrompt() || state.activeTopic !== active || !handoffDialog.open) return;
+  savePreferredProvider(provider);
+  openExternalUrl(BridgeUI.newChatUrl(provider));
+  setBrowserChatStatus(active.topic.kind === "sections"
+    ? "Prompt copied. Attach the lesson PDF and paste the prompt in your new chat."
+    : "Prompt copied. Paste it in your new chat.");
+}
+
 async function startFreshBrowserChat(provider) {
   const active = state.activeTopic;
-  if (!active) return;
-  if (!state.bridge?.paired) {
-    setBrowserChatStatus(BridgeUI.COPY.unpairedNote);
-    return;
-  }
+  if (!active || active.launching || !state.bridge) return;
+  if (!state.bridge.paired) return openManualBrowserChat(provider, active);
+  const prompt = visibleLaunchPrompt(true);
+  if (!prompt) return;
+  active.launching = true;
   savePreferredProvider(provider);
   state.launchTeachingStyle = collectStyleEditor("launch");
   const buttons = [...el("freshChatActions").querySelectorAll("button")];
@@ -1806,7 +2172,7 @@ async function startFreshBrowserChat(provider) {
       topic: active.topic,
       title: active.title,
       purpose: el("threadPurpose").value,
-      prompt: el("launchPromptPreview").value,
+      prompt,
       teachingStyle: state.launchTeachingStyle,
       includeReview: true,
       reason: active.reason,
@@ -1814,13 +2180,17 @@ async function startFreshBrowserChat(provider) {
     });
     const result = await request("/api/bridge/launches", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(payload) });
     openExternalUrl(BridgeUI.newChatUrl(provider));
+    if (state.activeTopic !== active) return;
     el("threadPurpose").value = "";
-    setBrowserChatStatus(BridgeUI.launchSentMessage(provider, Boolean(result.launch?.has_pdf)));
+    setBrowserChatStatus(active.topic.kind === "sections" && !result.launch?.has_pdf
+      ? "The extension could not attach the PDF. Attach the assigned pages manually before sending."
+      : BridgeUI.launchSentMessage(provider, Boolean(result.launch?.has_pdf)));
     toast(`Fresh ${BridgeUI.providerLabel(provider)} chat sent to the extension`);
   } catch (error) {
-    setBrowserChatStatus(error.message);
+    if (state.activeTopic === active) setBrowserChatStatus(error.message);
   } finally {
-    renderBrowserChatChoices();
+    active.launching = false;
+    if (state.activeTopic === active && handoffDialog.open) renderBrowserChatChoices();
   }
 }
 
@@ -2159,7 +2529,6 @@ document.querySelectorAll("[data-choose-storage]").forEach((button) => button.ad
   storageDialog.close();
   window.webkit.messageHandlers.storageLocation.postMessage(button.dataset.chooseStorage);
 }));
-document.querySelectorAll("[data-view='home']").forEach((button) => button.addEventListener("click", () => navigate("home")));
 el("closeHandoff").addEventListener("click", () => handoffDialog.close());
 el("closeHandoffSecondary").addEventListener("click", () => handoffDialog.close());
 document.querySelectorAll("[data-close-dialog]").forEach((button) => button.addEventListener("click", () => el(button.dataset.closeDialog).close()));
@@ -2215,13 +2584,10 @@ el("openWebHandoff").addEventListener("click", async () => {
     ? `Prompt copied. Press Send in ${target === "claude" ? "Claude" : "ChatGPT"} to create the mobile-synced chat.`
     : `Opened ${target === "claude" ? "Claude" : "ChatGPT"}, but copying failed. Copy the prompt manually from the box.`;
 });
+el("launchPromptPreview").addEventListener("input", updateLaunchCounts);
 el("copyHandoff").addEventListener("click", async () => {
-  const visiblePrompt = el("launchPromptPreview").value.trim();
-  await navigator.clipboard.writeText(visiblePrompt);
+  if (!await copyLaunchPrompt()) return;
   el("copyHandoff").textContent = "Copied";
-  toast(state.activeHandoff?.portable_prompt
-    ? "Prompt copied — attach the lesson PDF in the website chat"
-    : "Full visible prompt copied");
   setTimeout(() => { el("copyHandoff").textContent = "Copy prompt"; }, 1800);
 });
 el("revealHandoffPdf").addEventListener("click", () => {
@@ -2303,10 +2669,15 @@ el("paperForm").addEventListener("submit", async (event) => {
   finally { submit.disabled = false; }
 });
 
+bindLibrary();
 initializeSidebarResizer();
 initializeSidebarCollapse();
 initializeLearningPaneZoom();
 state.preferredProvider = readPreferredProvider();
 loadState();
 loadBridgeStatus();
-setInterval(() => loadState(true), 2000);
+function refreshVisibleLibrary() {
+  if (!document.hidden) loadState(true);
+}
+document.addEventListener("visibilitychange", refreshVisibleLibrary);
+setInterval(refreshVisibleLibrary, 2000);

@@ -1,0 +1,90 @@
+.paper-path-section { container-type: inline-size; }
+.paper-path-section .section-heading { flex-wrap: wrap; align-items: center; gap: 10px; }
+.path-mode {
+  display: inline-flex;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--sidebar);
+}
+.path-mode button {
+  min-width: 64px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: .8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.path-mode button:hover { color: var(--text); }
+.path-mode button[aria-pressed="true"] {
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: 0 1px 3px rgb(0 0 0 / .12);
+}
+.path-mode button:focus-visible { outline: 2px solid var(--focus-ring); }
+
+/* Stages share the available width. The canvas scrolls once cards reach their minimum. */
+.paper-flowchart-canvas { display: flex; gap: 44px; justify-content: center; padding: 4px; }
+.path-stage { display: flex; flex-direction: column; flex: 1 0 214px; width: 214px; max-width: 320px; }
+.flowchart-stage-label { position: static; margin: 0 0 16px; font-size: .78rem; }
+.path-stage-items { display: flex; flex: 1; flex-direction: column; justify-content: center; gap: 12px; }
+.paper-path-node { position: relative; width: 100%; height: auto; min-height: 132px; gap: 4px; }
+.path-course { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.path-details { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.path-dependency { display: none; }
+.path-priority.optional { color: var(--muted); }
+
+/* Both views use the same study buttons, with full explanations in the list. */
+.main[data-layout="paper"] > [data-path-view="list"] { max-width: 1120px; }
+[data-path-view="list"] .path-legend,
+[data-path-view="list"] .paper-flowchart-edges { display: none; }
+[data-path-view="list"] .paper-path-scroll { max-height: none; overflow: visible; padding: 0; }
+[data-path-view="list"] .paper-flowchart-canvas { display: block; min-width: 0; padding: 0; }
+[data-path-view="list"] .path-stage { width: auto; max-width: none; }
+[data-path-view="list"] .flowchart-stage-label { justify-content: flex-start; margin: 16px 0 8px; }
+[data-path-view="list"] .path-stage-items { gap: 6px; }
+[data-path-view="list"] .paper-path-node {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 16px;
+  min-height: 0;
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+}
+[data-path-view="list"] .path-node-top { justify-content: flex-start; flex-wrap: wrap; }
+[data-path-view="list"] .paper-path-node > strong { display: block; font-size: .93rem; line-height: 1.35; }
+[data-path-view="list"] .path-course,
+[data-path-view="list"] .path-pages,
+[data-path-view="list"] .path-details > span {
+  display: block;
+  overflow: visible;
+  white-space: normal;
+  font-size: .76rem;
+  line-height: 1.45;
+}
+[data-path-view="list"] .path-details .path-reason { font-size: .84rem; color: var(--text); }
+[data-path-view="list"] .path-node-footer {
+  grid-column: 2;
+  grid-row: 1 / 5;
+  flex-direction: column;
+  justify-content: center;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+[data-path-view="list"] .path-status,
+[data-path-view="list"] .path-priority { font-size: .72rem; }
+[data-path-view="list"] .path-action { padding: 6px 10px; font-size: .76rem; border-radius: 6px; }
+
+@container (max-width: 580px) {
+  [data-path-view="list"] .paper-path-node { grid-template-columns: minmax(0, 1fr); }
+  [data-path-view="list"] .path-node-footer {
+    grid-area: auto;
+    flex-flow: row wrap;
+    justify-content: space-between;
+    margin-top: 6px;
+  }
+}

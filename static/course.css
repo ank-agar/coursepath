@@ -1,0 +1,95 @@
+.course-detail {
+  container: course / inline-size;
+  overflow-wrap: anywhere;
+}
+.course-detail .page-heading { align-items: center; margin-bottom: 16px; }
+.course-detail .button { flex-shrink: 0; white-space: nowrap; }
+.course-detail :is(input, select, .section-row):focus-visible,
+.course-detail .section-row:focus { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.course-detail [hidden] { display: none; }
+
+.course-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 14px;
+  margin-bottom: 18px;
+}
+.course-progress .segmented-bar { flex-basis: 100%; margin: 0; height: 6px; gap: 0; }
+.course-progress .segment { min-width: 0; }
+.course-progress .course-meta { margin-right: auto; }
+.course-progress .status-legend { justify-content: flex-start; }
+.course-detail .course-hero,
+.course-next,
+.course-batch,
+.course-detail .section-actions { display: flex; align-items: center; gap: 8px; }
+.course-detail .course-hero { padding: 14px 16px; gap: 18px; }
+.course-next { flex: 1; justify-content: space-between; gap: 14px; }
+.course-next strong { font-size: max(13px, .95em); }
+.course-next small { display: block; font-size: .78rem; color: var(--muted); margin-top: 4px; }
+.course-batch { padding-left: 18px; border-left: 1px solid var(--line); flex-wrap: wrap; }
+.course-batch .pages-control { padding-right: 9px; }
+.course-batch input { width: 60px; padding-inline: 6px; }
+
+.course-tools {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--canvas);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+  padding-block: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.course-tools h2 { margin-right: auto; }
+#courseResultCount { margin-left: 4px; font-size: .8rem; font-weight: 500; color: var(--muted); letter-spacing: normal; }
+.course-tools :is(input, select) {
+  min-height: 34px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  padding: 6px 9px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: .84rem;
+}
+#courseSearch { width: 16rem; min-width: 0; }
+#courseNoResults { color: var(--muted); text-align: center; padding: 18px 0; }
+#courseSections { border-top: 0; }
+.course-detail .course-chapter { padding: 18px 4px 8px; }
+.course-detail .course-chapter strong { font-size: max(13px, .95em); }
+.course-detail .section-row {
+  grid-template-columns: minmax(0, 1fr) 118px minmax(9rem, auto);
+  gap: 8px 12px;
+  padding-block: 9px;
+  scroll-margin-top: 68px;
+}
+.course-detail .section-row:is(:hover, :focus-within) { background: var(--surface-hover); }
+.course-detail .section-title strong { display: block; white-space: normal; line-height: 1.35; font-size: max(13px, .92em); }
+.course-detail .section-title small { font-size: max(12px, .76em); margin-top: 2px; }
+.section-page-link { color: inherit; text-decoration: none; }
+.section-page-link:is(:hover,:focus-visible) { color: var(--blue); text-decoration: underline; }
+.course-detail .section-status { color: var(--text); font-size: .82rem; min-height: 32px; cursor: pointer; }
+.course-detail .section-actions { grid-column: auto; justify-content: flex-end; gap: 6px; }
+.course-detail .section-actions .button { min-height: 32px; }
+
+@container course (max-width: 720px) {
+  .course-detail .course-hero { display: block; padding: 12px; }
+  .course-batch { padding: 10px 0 0; border: 0; border-top: 1px solid var(--line); margin-top: 12px; }
+  .course-tools h2 { flex-basis: 100%; }
+  #courseSearch { flex: 1 1 120px; }
+  .course-detail .section-row { scroll-margin-top: 108px; }
+}
+@container course (max-width: 540px) {
+  .course-detail .page-heading { align-items: flex-start; flex-direction: column; gap: 10px; }
+  .course-detail .section-row { grid-template-columns: minmax(108px, 1fr) auto; gap: 8px; padding: 12px 2px; scroll-margin-top: 140px; }
+  .course-detail .section-title { grid-column: 1 / -1; }
+  .course-detail .section-status { max-width: 130px; }
+  .course-detail .section-actions .button { padding-inline: 7px; }
+  .course-detail .section-actions .button,
+  .course-detail .section-status { min-height: 36px; }
+  .course-detail .course-chapter { align-items: flex-start; flex-direction: column; gap: 3px; }
+  .course-tools { margin-top: 8px; }
+}
