@@ -46,6 +46,16 @@ Started a chat on your phone? Open it in Chrome or Brave on your Mac, click **Co
   <img src="docs/images/popup.png" width="404" alt="Coursepath Bridge matching a ChatGPT conversation about spam filters to CS109 section 1.5 with a Link button">
 </p>
 
+## How do my courses fit together?
+
+Say you’re about to study naive Bayes in CS229. Open **Connections** to see which probability lesson to revisit first, where you’ve seen the same idea before, and how you’ll use it in a text classifier.
+
+![Naive Bayes in CS229 with a blue prerequisite arrow from Bayes’ rule, dashed orange arrows for helpful background and a green line to a similar CS109 lesson](docs/images/connections.png)
+
+Click a section title to explore its connections. Each link explains what carries over and points to a page in each PDF. You can start a lesson right from the map.
+
+To build or expand your map, import at least two courses and choose **Connections → Map courses with Codex**. Paste the prompt into a [local Codex chat](docs/guide.md#using-codex-with-the-mac-app) that can read your course files.
+
 ## What do I need to read for this paper?
 
 In this example, a paper on spam filtering draws on three courses. You can study the probability and text processing sections in either order. Both lead to the machine learning section on naive Bayes.

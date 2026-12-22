@@ -3,6 +3,7 @@ const libraryIcons = {
   back: "M15 5l-7 7 7 7", forward: "M9 5l7 7-7 7",
   search: "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6",
   home: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  connections: "M4 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6ZM19 2a3 3 0 1 0 0 6 3 3 0 1 0 0-6ZM19 16a3 3 0 1 0 0 6 3 3 0 1 0 0-6ZM7 11l9-5M7 13l9 5",
   chats: "M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H9l-6 3V7a3 3 0 0 1 3-3ZM8 9h8M8 13h5",
   course: "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
   paper: "M5 3h9l5 5v13H5zM14 3v6h5M9 13h6M9 17h5",
@@ -346,13 +347,14 @@ function bindLibrary() {
   el("goBack").onclick = () => stepHistory(-1);
   el("goForward").onclick = () => stepHistory(1);
   el("findAnything").onclick = openLibrarySearch;
-  for (const [selector, icon] of [["#findAnything", "search"], [".sidebar [data-view=home]", "home"], [".sidebar [data-view=chats]", "chats"], ["#accountsButton", "browser"], ["#settingsButton", "storage"], [".search-field", "search"]]) {
+  for (const [selector, icon] of [["#findAnything", "search"], [".sidebar [data-view=home]", "home"], [".sidebar [data-view=chats]", "chats"], [".sidebar [data-view=connections]", "connections"], ["#accountsButton", "browser"], ["#settingsButton", "storage"], [".search-field", "search"]]) {
     document.querySelector(selector).insertAdjacentHTML("afterbegin", libraryIcon(icon));
   }
   appShell.addEventListener("click", event => {
     const button = event.target.closest("button");
     if (!button) return;
     const data = button.dataset;
+    if (data.connect || data.view === "connections") return Connections.open(data.connect);
     if (data.view) navigate(data.view);
     if (data.course) navigate("course", data.course);
     if (data.paper) {
@@ -396,7 +398,7 @@ function bindLibrary() {
 
 function focusSearch() {
   if (document.querySelector("dialog[open]")) return;
-  const field = el("courseSearch") || el("filterChats");
+  const field = el("courseSearch") || el("filterChats") || el("cxSearch");
   if (!field) return openLibrarySearch();
   field.focus();
   field.select();

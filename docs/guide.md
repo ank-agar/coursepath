@@ -37,6 +37,14 @@ In **Saved chats**, click a section name to jump to the course map. **Edit** cha
 
 For a chat you started elsewhere, use its own conversation address. Public share links and temporary chats won’t work. The suggested shortcut for the extension popup is ⌥⇧L.
 
+## Connections between courses
+
+Choose **Connections → Map courses with Codex** and paste the prompt into a local Codex chat. It includes your folder paths and asks Codex to compare the relevant pages in both courses. Repeat this step after importing a new course. Coursepath saves the links with your progress.
+
+Choose the connection count beside a section to see its map. A solid blue arrow marks a prerequisite. A dashed orange arrow suggests useful background. Both point to the later lesson. A green line with dots at both ends means the two sections cover similar material in either order.
+
+These are study suggestions. Click a page number to check the source. Use the legend to hide a connection type or **Browse all** to search for a topic across courses. If you change a section’s title or page range, Coursepath hides its old links until you map it again.
+
 ## Using Codex with the Mac app
 
 Paper analysis needs a separate Codex chat that can read this checkout, the paper and the indexed pages of your imported courses. Open the repository in Codex and paste the prompt from **Add paper**. You can retrieve it later with **Show handoff** on a paper awaiting analysis.

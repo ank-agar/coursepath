@@ -616,6 +616,7 @@ function latestSectionChat(course, section) {
 }
 
 function courseSectionList(course) {
+  const links = Connections.index(state.data).nodes;
   const chapterRanges = new Map();
   course.sections.forEach((section) => {
     const chapterNumber = String(section.chapter_number || "").trim();
@@ -646,7 +647,7 @@ function courseSectionList(course) {
     const count = latest ? BridgeUI.savedChatCountForSection(bridgeConversations(), course.id, section.id, state.data.courses) : 0;
     const title = escapeHtml(section.title);
     return `${chapterHeader}<div class="section-row${chapterNumber ? " has-chapter" : ""}" tabindex="-1" role="group" aria-label="${title}">
-      <div class="section-title"><span class="status-block ${section.status}" aria-hidden="true"></span><div><strong>${title}</strong><small><a class="section-page-link" href="/api/courses/${encodeURIComponent(course.id)}/pdf#page=${Number(section.start_page)}" target="_blank" title="Open the reader at page ${Number(section.start_page)}">PDF pages ${section.start_page}–${section.end_page}</a>${savedChatLabel(count)}</small></div></div>
+      <div class="section-title"><span class="status-block ${section.status}" aria-hidden="true"></span><div><strong>${title}</strong><small><a class="section-page-link" href="/api/courses/${encodeURIComponent(course.id)}/pdf#page=${Number(section.start_page)}" target="_blank" title="Open the reader at page ${Number(section.start_page)}">PDF pages ${section.start_page}–${section.end_page}</a>${savedChatLabel(count)}${Connections.shortcut(course, section, links.get(Connections.key(course.id, section.id))?.links.length)}</small></div></div>
       <select class="section-status" data-section="${escapeHtml(section.id)}" aria-label="Status for ${title}">
         ${courseStatuses.map((status) => `<option value="${status}" ${section.status === status ? "selected" : ""}>${statusLabel(status)}</option>`).join("")}
       </select>
@@ -1588,6 +1589,8 @@ function render() {
     paperPathObserver?.disconnect();
     paperFlowResizeHandler = null;
   }
+  Connections.stop();
+  if (state.view.type === "connections") return Connections.renderPage();
   if (state.view.type === "chats") return renderChatLibrary();
   if (state.view.type === "course") {
     const course = state.data.courses.find((item) => item.id === state.view.id);
