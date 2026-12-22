@@ -48,25 +48,32 @@ const Connections = (() => {
     return {left, right};
   }
 
+  function matchesWords(nodes, words, reason = "") {
+    const fields = n => [n.course.code, n.course.name, n.section.title, n.section.chapter_title];
+    const text = [...nodes.flatMap(fields), reason].join(" ").toLowerCase();
+    const named = nodes.filter(n => words.includes(n.course.code.toLowerCase()));
+    return words.every(word => {
+      if (!/^\d+(?:\.\d+)*$/.test(word)) return text.includes(word);
+      // A query like "CS109 1.2" must match that course's own section.
+      return (named.length ? named : nodes).some(n => n.section.title.match(/\d+(?:\.\d+)*/g)?.includes(word));
+    });
+  }
+
   function search(links, query, course, visible) {
     const words = query.toLowerCase().trim().split(/\s+/);
-    const fields = n => [n.course.code, n.course.name, n.section.title, n.section.chapter_title];
     return links.filter(({from, to, edge}) => {
       if (!visible.has(edge.type)) return false;
       if (course && from.course.id !== course && to.course.id !== course) return false;
-      const text = [...fields(from), ...fields(to), edge.reason].join(" ").toLowerCase();
-      return words.every(word => {
-        if (!/^\d+(?:\.\d+)*$/.test(word)) return text.includes(word);
-        // A query like "CS109 1.2" must match that course's own section.
-        return [from, to].some(n => {
-          const code = n.course.code.toLowerCase();
-          if (words.includes(from.course.code.toLowerCase()) || words.includes(to.course.code.toLowerCase())) {
-            if (!words.includes(code)) return false;
-          }
-          return n.section.title.match(/\d+(?:\.\d+)*/g)?.includes(word);
-        });
-      });
+      return matchesWords([from, to], words, edge.reason);
     });
+  }
+
+  function uniqueMatch(results, query, courseId) {
+    if (!query.trim()) return null;
+    const words = query.toLowerCase().trim().split(/\s+/);
+    const candidates = new Set(results.flatMap(l => [l.from, l.to]));
+    const matched = [...candidates].filter(n => (!courseId || n.course.id === courseId) && matchesWords([n], words));
+    return matched.length === 1 ? matched[0] : null;
   }
 
   function shortcut(course, section, count) {
@@ -155,6 +162,7 @@ const Connections = (() => {
 
   const visible = new Set(Object.keys(labels));
   let observer, lastFocus;
+  const camera = {x:.5, y:.5, zoom:1};
   function stop() {
     observer?.disconnect();
     observer = null;
@@ -186,11 +194,13 @@ const Connections = (() => {
   function renderPage() {
     const model = index(state.data);
     const browse = state.view.id === "browse";
+    const network = !state.view.id || state.view.id === "network";
+    const detail = !network && !browse;
     const node = model.nodes.get(state.view.id)?.links.length ? model.nodes.get(state.view.id) : model.first;
     const courses = state.data.courses;
     const ids = new Set(model.mapped.map(n => n.course.id));
     if (!ids.has(courseId)) courseId = "";
-    if (!browse && node) state.view.id = node.id;
+    if (detail && node) state.view.id = node.id;
     const intro = `<div class="page-heading"><div><h1>Connections</h1><p class="subtitle">${model.links.length} links · ${model.mapped.length} sections · ${ids.size} of ${courses.length} courses</p></div>
       ${courses.length >= 2 ? '<button class="button" data-map>Map courses with Codex</button>' : ""}</div>`;
     if (!node) {
@@ -199,17 +209,24 @@ const Connections = (() => {
       return;
     }
     const buttons = Object.entries(labels).map(([type, label]) => `<button class="${type}" data-kind="${type}" aria-pressed="${visible.has(type)}"><i></i>${label}</button>`).join("");
-    main.innerHTML = `<section class="cx">${intro}
+    main.innerHTML = `<section class="cx${network ? " cx-network" : ""}">${intro}
       <div class="cx-tools">
-        <div class="cx-switch"><button aria-pressed="${!browse}" data-diagram>Map</button><button aria-pressed="${browse}" data-browse>Browse all</button></div>
-        <input type="search" id="cxSearch" placeholder="Find a section or concept" aria-label="Search all connections" value="${browse ? escapeHtml(query) : ""}">
+        <div class="cx-switch"><button aria-pressed="${network}" data-network>Network</button><button aria-pressed="${detail}" data-diagram>Section</button><button aria-pressed="${browse}" data-browse>Browse all</button></div>
+        <input type="search" id="cxSearch" placeholder="Find a section or concept" aria-label="Search all connections" value="${!detail ? escapeHtml(query) : ""}">
         <select id="cxCourse" aria-label="Find connections by course"><option value="">All courses</option>${courses.map(c =>
-          `<option value="${escapeHtml(c.id)}" ${browse && courseId === c.id ? "selected" : ""} ${ids.has(c.id) ? "" : "disabled"}>${escapeHtml(c.code)}${ids.has(c.id) ? "" : " · Unmapped"}</option>`).join("")}</select>
+          `<option value="${escapeHtml(c.id)}" ${!detail && courseId === c.id ? "selected" : ""} ${ids.has(c.id) ? "" : "disabled"}>${escapeHtml(c.code)}${ids.has(c.id) ? "" : " · Unmapped"}</option>`).join("")}</select>
       </div>
       <div class="cx-options" role="group" aria-label="Show connection types">${buttons}</div>
       <div id="cxResults"></div></section>`;
     const field = el("cxSearch"), filter = el("cxCourse"), result = el("cxResults");
+    let preferred;
+    if (network) observer = CourseNetwork.mount(result, model, camera, open);
     function update() {
+      if (network) {
+        const results = search(model.links, query, courseId, visible);
+        preferred = uniqueMatch(results, query, courseId);
+        return observer.filter(results, preferred);
+      }
       stop();
       if (browse) {
         const links = search(model.links, query, courseId, visible);
@@ -227,7 +244,7 @@ const Connections = (() => {
     function find() {
       query = field.value;
       courseId = filter.value;
-      if (browse) return update();
+      if (!detail) return update();
       const typing = document.activeElement === field;
       navigate("connections", "browse");
       if (typing) {
@@ -237,15 +254,21 @@ const Connections = (() => {
       }
     }
     field.oninput = filter.onchange = find;
+    field.onkeydown = event => {
+      if (event.key === "Enter" && preferred && !event.isComposing) open(preferred.id);
+    };
     const root = main.querySelector(".cx");
     root.querySelector("[data-map]").onclick = mapPrompt;
+    root.querySelector("[data-network]").onclick = () => {
+      if (!network) navigate("connections", "network");
+    };
     root.querySelector("[data-browse]").onclick = () => {
-      if (!browse) { query = courseId = ""; navigate("connections", "browse"); }
+      if (!browse) navigate("connections", "browse");
     };
     root.querySelector("[data-diagram]").onclick = () => {
-      if (browse) open(lastFocus || node.id);
+      if (!detail) open(preferred?.id || (model.nodes.get(lastFocus)?.links.length ? lastFocus : node.id));
     };
-    if (!browse) lastFocus = node.id;
+    if (detail) lastFocus = node.id;
     root.onclick = event => {
       const button = event.target.closest("button");
       if (!button) return;
@@ -263,8 +286,12 @@ const Connections = (() => {
   }
   function open(id) {
     Object.keys(labels).forEach(type => visible.add(type));
-    navigate("connections", id || lastFocus || null);
+    if (!id) {
+      query = courseId = "";
+      Object.assign(camera, {x:.5, y:.5, zoom:1});
+    }
+    navigate("connections", id || "network");
   }
-  return {key, index, sides, search, open, renderPage, stop, shortcut};
+  return {key, index, sides, search, uniqueMatch, open, renderPage, stop, shortcut};
 })();
 if (typeof module === "object") module.exports = Connections;

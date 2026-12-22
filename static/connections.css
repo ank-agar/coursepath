@@ -73,3 +73,50 @@
 .cx-node:has(details) .cx-actions { margin-top: 5px; }
 .cx-node:hover, .cx-node:focus-within { border-color: var(--edge); }
 .cx-node:has(details) .cx-title { margin-top: 2px; }
+
+/* Network overview */
+.main[data-layout="standard"]:has(> .cx-network) { padding: 20px clamp(14px, 2.2vw, 36px) 14px; }
+.main > .cx-network { max-width: none; height: 100%; display: flex; flex-direction: column; }
+.cx-network .page-heading { margin-bottom: 14px; }
+.cx-network .cx-options { margin: 10px 0; }
+.cx-network #cxResults { flex: 1; display: flex; flex-direction: column; min-height: 340px; }
+.net-stage {
+  flex: 1; position: relative; isolation: isolate; overflow: hidden;
+  border: 1px solid var(--line); border-radius: 14px; background: var(--surface);
+}
+.net-graph { position: absolute; inset: 0; width: 100%; height: 100%; user-select: none; touch-action: none; }
+.net-stage.zoomed .net-graph { cursor: grab; }
+.net-stage.zoomed .net-graph:active { cursor: grabbing; }
+.net-links line { stroke: var(--faint); stroke-width: 1.4px; opacity: .65; }
+.net-graph.inspecting line, .net-graph .net-links line.muted { opacity: .14; }
+.net-graph line.lit { stroke: var(--edge); stroke-width: 2.3px; opacity: 1; }
+.net-graph line.lit.helpful { stroke-dasharray: 5 4; }
+.net-graph [data-dot] { cursor: pointer; outline: none; }
+.net-hit { fill: transparent; }
+.net-dot { fill: var(--dot); background: var(--dot); --dot: var(--muted); }
+.net-dot.studying { --dot: var(--status-progress); }
+.net-dot.covered { --dot: var(--status-done); }
+.net-dot.mastered { --dot: var(--status-mastered); }
+.net-graph.inspecting [data-dot]:not(.nearby) { opacity: .28; }
+.net-graph [data-dot].muted { opacity: .12; pointer-events: none; }
+.net-graph .selected .net-hit { fill: var(--text); fill-opacity: .1; stroke: var(--text); stroke-opacity: .35; stroke-width: 1.5; }
+.net-tip {
+  position: absolute; pointer-events: none; z-index: 2; width: min(294px, calc(100% - 16px));
+  background: var(--surface); color: var(--text); border: 1px solid var(--line-strong);
+  border-radius: 12px; padding: 13px 15px; box-shadow: 0 4px 24px #0002;
+  font-size: clamp(12px,.84em,16px); line-height: 1.4;
+}
+.net-tip div, .net-tip small { color: var(--muted); font-size: .93em; }
+.net-tip strong { color: var(--text); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin: 3px 0 9px; font-size: 1.12em; }
+.net-tip p { margin: 0 0 7px; font-size: .96em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.net-tip b { color: var(--edge); font-weight: 600; margin-right: 3px; }
+.net-footer .net-controls { display: flex; gap: 0; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+.net-controls button { padding: 0; border: none; background: none; min-width: 32px; height: 32px; border-radius: 8px; color: var(--text); font-size: 18px; cursor: pointer; }
+.net-controls button:last-child { font-size: 13px; min-width: 38px; }
+.net-controls button:hover:not(:disabled) { background: var(--sidebar); }
+.net-controls button:disabled { opacity: .36; cursor: default; }
+.net-footer, .net-footer div, .net-footer div span { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 16px; }
+.net-footer { justify-content: space-between; color: var(--muted); font-size: max(.8em,12px); padding: 8px 2px 0; }
+.net-footer div span { gap: 6px; }
+.net-footer i { width: 9px; height: 9px; border-radius: 50%; }
+.net-none { position: absolute; inset: 0; margin: auto; width: fit-content; height: fit-content; padding: 12px; background: var(--surface); border-radius: 10px; }

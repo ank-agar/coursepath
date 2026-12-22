@@ -50,9 +50,18 @@ Started a chat on your phone? Open it in Chrome or Brave on your Mac, click **Co
 
 Say you’re about to study naive Bayes in CS229. Open **Connections** to see which probability lesson to revisit first, where you’ve seen the same idea before, and how you’ll use it in a text classifier.
 
+Each dot is a section. Hover over one to see its course and highlight the connections. Click it to see why those lessons go together.
+
+![Course network with naive Bayes highlighted and a preview of four related sections](docs/images/network.png)
+
+<details>
+<summary>See the source pages for each connection</summary>
+
 ![Naive Bayes in CS229 with a blue prerequisite arrow from Bayes’ rule, dashed orange arrows for helpful background and a green line to a similar CS109 lesson](docs/images/connections.png)
 
 Click a section title to explore its connections. Each link explains what carries over and points to a page in each PDF. You can start a lesson right from the map.
+
+</details>
 
 To build or expand your map, import at least two courses and choose **Connections → Map courses with Codex**. Paste the prompt into a [local Codex chat](docs/guide.md#using-codex-with-the-mac-app) that can read your course files.
 

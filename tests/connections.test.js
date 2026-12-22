@@ -58,3 +58,34 @@ test("section searches respect numeric boundaries and the course code", () => {
   assert.deepEqual(search(links, "Course0 1.2", "", new Set(kinds)), [links[0]]);
   assert.deepEqual(search(links, "Stats 1.2", "", new Set(kinds)), []);
 });
+
+const { layout, describe } = require("../static/network.js");
+const { uniqueMatch } = require("../static/connections.js");
+
+test("network fits every connected component and positions are independent of progress", () => {
+  const nodes = Array.from({length:164}, (_, i) => ({id:i, status:"unstarted"}));
+  const links = nodes.slice(1).flatMap((n, i) => i % 11 ? [{from:n, to:nodes[i]}] : []);
+  for (const [w,h] of [[480,330],[1440,830]]) {
+    const points = layout(nodes, links, w, h);
+    assert.equal(points.length, nodes.length);
+    assert.equal(new Set(points.map(p => JSON.stringify(p))).size, nodes.length);
+    assert.ok(points.every(({x,y}) => x >= 20 && y >= 20 && x <= w-20 && y <= h-20));
+    nodes[1].status = "mastered";
+    assert.deepEqual(layout(nodes, links, w, h), points);
+  }
+  assert.deepEqual(layout([], [], 640, 400), []);
+});
+test("hover explains direction from both sides, with no implied order for overlap", () => {
+  const {links} = index(fixture(kinds));
+  assert.deepEqual(links.map(l => [describe(l,l.from), describe(l,l.to)]), [
+    ["Prerequisite for","Requires"], ["Helps with","Helpful first"], ["Similar to","Similar to"]
+  ]);
+});
+test("network previews a unique section without mistaking its neighbors for matches", () => {
+  const {links, first} = index(fixture(kinds));
+  assert.equal(uniqueMatch(links, "stats probability", ""), first);
+  assert.equal(uniqueMatch(links, "lesson", ""), null);
+  assert.equal(uniqueMatch(links, "lesson", "course1"), links[1].to);
+  assert.equal(uniqueMatch(links, "sample mean", ""), null);
+  assert.equal(uniqueMatch(links, "", ""), null);
+});

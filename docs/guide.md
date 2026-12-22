@@ -41,6 +41,10 @@ For a chat you started elsewhere, use its own conversation address. Public share
 
 Choose **Connections → Map courses with Codex** and paste the prompt into a local Codex chat. It includes your folder paths and asks Codex to compare the relevant pages in both courses. Repeat this step after importing a new course. Coursepath saves the links with your progress.
 
+**Network** shows every section with at least one connection. Larger dots have more links. Gray means Not started, pink means In progress, green means Skimmed and gold means Done. Hover over a dot to highlight its neighbors. Click it to see the explanation and both PDF pages.
+
+Search by course, topic or section number. If one section matches, press Return to open it. Zoom with the scroll wheel or the + and − buttons, drag to pan, and choose **Fit** to see the whole network again.
+
 Choose the connection count beside a section to see its map. A solid blue arrow marks a prerequisite. A dashed orange arrow suggests useful background. Both point to the later lesson. A green line with dots at both ends means the two sections cover similar material in either order.
 
 These are study suggestions. Click a page number to check the source. Use the legend to hide a connection type or **Browse all** to search for a topic across courses. If you change a section’s title or page range, Coursepath hides its old links until you map it again.
