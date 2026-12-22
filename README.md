@@ -103,7 +103,7 @@ Start a fresh thread for a new substantial section, or when a chat has grown lon
 
 ### Continuing from your phone
 
-A chat you start on your phone syncs to your provider account. To attach it to a topic, open it on the Mac at chatgpt.com or claude.ai and use the extension's **Save current chat**, or copy the address bar and paste it into **Saved chats, links and thread purpose → Attach a chat link from your phone or browser** in the study dialog. Only the conversation's own address is accepted (`https://chatgpt.com/c/…`, including `/g/…/c/…` custom-GPT chats, or `https://claude.ai/chat/…`). Public share links are refused.
+To attach a chat you started on your phone, open it on your Mac at chatgpt.com or claude.ai. Click **Coursepath Bridge** in the toolbar (suggested shortcut **⌥⇧L**), check the title, search for a lesson such as `CS109 1.2`, and choose **Link**. The extension suggests matches using the current tab title or launch. **Saved chats** in Coursepath shows the linked sections and lets you change their progress. You can also use **Link chat** there to paste the conversation's own address. Public share links are refused.
 
 ### Progress stays explicit
 

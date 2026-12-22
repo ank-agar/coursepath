@@ -36,18 +36,24 @@ function fixture() {
     },
   };
   const ctx = vm.createContext({
-    state, el, BridgeUI, JSON_HEADERS: {}, main: { scrollTop: 0, querySelector: el },
+    state, el, BridgeUI, JSON_HEADERS: {}, main: { scrollTop: 0, querySelector: el, querySelectorAll: () => [] },
     document: { querySelector: () => null },
     window: { coursepathShowSection: id => calls.push([state.view.id, id]) },
     Option: function (name, value) { this.value = value; },
-    render() {}, toast() {}, loadState() {}, statusLabel: String, escapeHtml: String,
+    render() {}, toast() {}, loadState() {},
     bridgeConversations: () => state.data.bridge_conversations,
     request: async (url, options) => {
       calls.push([options.method, url, JSON.parse(options.body)]);
       return { created: true };
     },
   });
-  vm.runInContext(library + "\n" + app.slice(app.indexOf("function navigate("), app.indexOf("let stateLoadInFlight")), ctx);
+  const block = (first, next) => app.slice(app.indexOf(first), app.indexOf(next, app.indexOf(first)));
+  vm.runInContext([
+    library, block("function navigate(", "let stateLoadInFlight"),
+    block("function topicSections(", "function renderTopicProgress("),
+    block("const courseStatuses", "function nextCourseSection("),
+    block("function statusLabel(", "function statusLegend("), block("function escapeHtml(", "function toast("),
+  ].join("\n"), ctx);
   return { ctx, state, calls, el };
 }
 
@@ -118,4 +124,75 @@ test("continue avoids duplicates, section search opens the right course, and his
   ctx.stepHistory(-1);
   ctx.navigate("chats");
   assert.equal(el("goForward").disabled, true);
+});
+
+function bindClicks(ctx) {
+  ctx.appShell = { addEventListener(type, handler) { this[type] = handler; } };
+  ctx.document = { querySelector: () => ({insertAdjacentHTML() {}}), addEventListener() {} };
+  ctx.bindPdfDrop = () => {};
+  ctx.bindLibrary();
+  return dataset => ctx.appShell.click({target: {closest: () => ({dataset})}});
+}
+
+test("saved lesson links jump to the selected section without opening a provider chat", () => {
+  const {ctx, state, calls, el} = fixture();
+  const click = bindClicks(ctx);
+  state.data.bridge_conversations = [{...chat, topic: {...chat.topic, section_ids: ["s2", "s1"]}}];
+  ctx.renderChatLibrary();
+  const html = el("libraryChats").innerHTML;
+  assert.match(html, /2 linked sections/);
+  assert.match(html, /data-resume-map="s1"[\s\S]*data-resume-map="s2"/);
+  assert.match(html, /Status for CS1 · Sorting/);
+  assert.equal(html.match(/data-lesson-section=/g).length, 2);
+  click({resumeCourse: "c1", resumeMap: "s2"});
+  assert.deepEqual(calls, [["c1", "s2"]]);
+  assert.doesNotMatch(ctx.chatRow(chat, true), /data-lesson-section/);
+});
+
+test("inline lesson changes and undo both guard against stale status", async () => {
+  const {ctx, calls, el} = fixture();
+  let undo;
+  ctx.toast = (message, callback) => { undo = callback; };
+  ctx.renderChatLibrary();
+  const select = {dataset: {lessonCourse: "c1", lessonSection: "s1", before: "studying"}, value: "covered"};
+  await el("libraryChats").onchange({target: select});
+  await undo();
+  const path = "/api/courses/c1/sections/s1";
+  assert.deepEqual(calls, [
+    ["POST", path, {status: "covered", expected_status: "studying"}],
+    ["POST", path, {status: "studying", expected_status: "covered"}],
+  ]);
+  ctx.request = async () => { throw new Error("Changed elsewhere"); };
+  await el("libraryChats").onchange({target: select});
+  assert.equal(select.value, "studying");
+  assert.equal(select.disabled, false);
+});
+
+test("thread links use assigned sections and omit stale lesson controls", () => {
+  const {ctx, state} = fixture();
+  state.data.threads = [{id: "t", course_id: "c1", assigned_section_ids: ["s2"]}];
+  const linked = {...chat, topic: {kind: "thread", thread_id: "t"}};
+  assert.match(ctx.chatRow(linked), /data-resume-map="s2"/);
+  assert.equal(ctx.chatSubject(linked), "CS1 · Sorting");
+  state.data.threads[0].assigned_section_ids = ["removed"];
+  assert.doesNotMatch(ctx.chatRow(linked), /data-lesson-section|data-resume-map/);
+});
+
+test("concept links focus the matching paper card and never offer a course status", () => {
+  const {ctx, state, el} = fixture();
+  const click = bindClicks(ctx);
+  const concept = {...chat, topic: {kind: "concept", paper_id: "p", concept: "Tree  search"}};
+  assert.doesNotMatch(ctx.chatRow(concept), /data-paper=|data-lesson-section/);
+  state.data.papers.push({id: "p", title: "Trees & graphs", uncovered_prerequisites: [
+    {concept: "Arrays"}, {concept: "Tree search"},
+  ]});
+  const html = ctx.chatRow(concept);
+  assert.match(html, /data-paper="p" data-paper-concept="1"/);
+  assert.match(html, /Trees &amp; graphs/);
+  assert.doesNotMatch(html, /data-lesson-section/);
+  const card = {focus() { this.focused = true; }, scrollIntoView() {}};
+  el('[data-study-topic="1"]').closest = () => card;
+  click({paper: "p", paperConcept: "1"});
+  assert.equal(state.view.type, "paper");
+  assert.equal(card.focused, true);
 });

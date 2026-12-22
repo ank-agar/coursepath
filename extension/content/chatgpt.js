@@ -30,6 +30,7 @@
         'button[data-testid="send-button"]',
         "button#composer-submit-button",
         'button[aria-label="Send prompt" i]',
+        'button[aria-label="Send" i]',
         'form button[type="submit"]',
       ],
       dropTarget: ['form[data-type="unified-composer"]', "main form", "main"],

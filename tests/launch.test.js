@@ -13,6 +13,7 @@ function fixture() {
   const el = id => nodes[id] ??= { value: "", focus() {}, select() {}, querySelectorAll: () => [] };
   const app = vm.createContext({
     BridgeUI, el, handoffDialog: { open: true }, JSON_HEADERS: {},
+    bridgeConversations: () => [{id: "prior"}],
     state: { activeTopic: { topic: BridgeUI.conceptTopic("paper", "Entropy") }, bridge: { paired: false } },
     localStorage: { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) },
     navigator: { clipboard: { writeText: text => events.push(["copy", text]) } },
@@ -57,6 +58,7 @@ test("manual launch copies first, paired launch posts first, neither puts text i
   await app.startFreshBrowserChat("claude");
   app.state.bridge.paired = true;
   await app.startFreshBrowserChat("chatgpt");
+  assert.ok(app.state.activeTopic.waitingForLink.has("prior"));
   assert.deepEqual(events, [
     ["copy", preview.value], ["open", "https://claude.ai/new"],
     ["/api/bridge/launches", preview.value], ["open", "https://chatgpt.com/"],

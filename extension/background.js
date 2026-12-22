@@ -295,20 +295,18 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 // ---------------------------------------------------------------------------
-// Side panel, with a popup fallback for browsers without chrome.sidePanel
+// Keep the optional panel, but the toolbar action opens a compact popup.
 // ---------------------------------------------------------------------------
 
 async function configureSurface() {
-  let sidePanelReady = false;
   try {
     if (chrome.sidePanel && typeof chrome.sidePanel.setPanelBehavior === "function") {
-      await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
-      sidePanelReady = true;
+      await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false });
     }
   } catch (_error) {
-    sidePanelReady = false;
+    // The popup also works in browsers without the panel API.
   }
-  await chrome.action.setPopup({ popup: sidePanelReady ? "" : "ui/popup.html" });
+  await chrome.action.setPopup({ popup: "ui/popup.html" });
 }
 
 chrome.runtime.onInstalled.addListener((details) => {
@@ -831,11 +829,13 @@ function settledPhase(launch) {
 
 /** Ask the tab's content script to watch for the user's send of this launch's prompt. */
 async function armWatch(launch, tabId) {
-  if (!launch || !launch.prompt || !Protocol.isWatchId(launch.watchId)) return;
+  if (!launch || !launch.prompt || !Protocol.isWatchId(launch.watchId)) return false;
   try {
-    await sendToTab(tabId, { type: "cp:watch", launchId: launch.id, watchId: launch.watchId, prompt: launch.prompt }, 5000);
+    const reply = await sendToTab(tabId, { type: "cp:watch", launchId: launch.id, watchId: launch.watchId, prompt: launch.prompt }, 5000);
+    return Boolean(reply?.ok && (!reply.watch || (reply.watch.armed &&
+      reply.watch.watchId === launch.watchId && reply.watch.launchId === launch.id)));
   } catch (_error) {
-    // No content script yet; it asks again with cp:content-ready.
+    return false;
   }
 }
 
@@ -901,7 +901,10 @@ async function prepareLaunch(launchId, { attach = false, insert = false, keepUnc
   }));
 
   // Watch for the user's send before the prompt appears, so a quick send is seen.
-  await armWatch(await requireLaunch(launchId), tab.id);
+  if (!await armWatch(await requireLaunch(launchId), tab.id)) {
+    await updateLaunch(launchId, { phase: "needs-attention", error: "Could not watch this tab for your message. Retry the launch or use Link this chat after sending." });
+    return;
+  }
   launch = await requireLaunch(launchId);
   const skipAttach = keepUncertainAttach && launch.attach && launch.attach.state === "uncertain";
   if (insert) await once(`${launchId}:step:insert`, () => insertPrompt(launchId, tab.id));
@@ -1091,9 +1094,21 @@ function matchesBinding(launch, message, sender) {
   );
 }
 
-/** The URL Chrome reports for the sending frame, canonicalized. */
-function senderConversation(sender) {
-  return Urls.canonicalConversationUrl((sender && (sender.url || (sender.tab && sender.tab.url))) || "");
+/** A same-document transition can leave sender.url on the temporary local
+ * route even after Chrome displays the permanent address. Only trust a
+ * current URL from the same bound tab, never a different conversation. */
+async function senderConversation(sender) {
+  const frame = sender.url || sender.tab.url || "";
+  const provider = Urls.providerForUrl(frame);
+  if (!provider) return null;
+  const tab = await getTab(sender.tab.id);
+  const current = Urls.canonicalConversationUrl(tab?.url, provider);
+  if (!current || Urls.isTemporaryChatUrl(tab.url)) return null;
+  const original = Urls.canonicalConversationUrl(frame, provider);
+  if (original) return original.url === current.url ? current : null;
+  if (Urls.isNewChatUrl(frame, provider) ||
+      /^https:\/\/chatgpt\.com\/c\/local-chatgpt(?:%3a|:)/i.test(frame)) return current;
+  return null;
 }
 
 async function handleSendObserved(message, sender) {
@@ -1110,7 +1125,7 @@ async function handleSendObserved(message, sender) {
 /** The content script confirmed: user send from the prepared chat, box cleared, new conversation URL. */
 async function handleConversationLinkable(message, sender) {
   const reported = Urls.canonicalConversationUrl(message.url);
-  const actual = senderConversation(sender);
+  const actual = await senderConversation(sender);
   if (!Protocol.isLaunchId(message.launchId) || !reported || !actual || reported.url !== actual.url) {
     return { accepted: false, reason: "url-mismatch" };
   }
@@ -1174,7 +1189,7 @@ async function handleConversationLinkable(message, sender) {
 /** A conversation URL that was not this launch's send (an older chat, say): offer "Save this chat?". */
 async function handleConversationUnconfirmed(message, sender) {
   const reported = Urls.canonicalConversationUrl(message.url);
-  const actual = senderConversation(sender);
+  const actual = await senderConversation(sender);
   if (!Protocol.isLaunchId(message.launchId) || !reported || !actual || reported.url !== actual.url) {
     return { accepted: false };
   }
@@ -1273,14 +1288,10 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // Current tab helpers
 // ---------------------------------------------------------------------------
 
-/** The provider tab the user is looking at (or most recently used). */
+/** Never offer another tab's conversation as the current chat. */
 async function currentProviderTab() {
   const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  if (active && Urls.providerForUrl(active.url || "")) return active;
-  const tabs = await chrome.tabs.query({ url: ["https://chatgpt.com/*", "https://claude.ai/*"] });
-  const candidates = tabs.filter((tab) => Urls.providerForUrl(tab.url || ""));
-  candidates.sort((left, right) => (right.lastAccessed || 0) - (left.lastAccessed || 0));
-  return candidates[0] || null;
+  return active && Urls.providerForUrl(active.url || "") ? active : null;
 }
 
 function describeTab(tab) {
@@ -1292,7 +1303,7 @@ function describeTab(tab) {
     provider,
     title: tab.title || "",
     conversationUrl: conversation ? conversation.url : null,
-    temporary: Urls.isTemporaryChatUrl(tab.url || ""),
+    temporary: Boolean(tab.incognito) || Urls.isTemporaryChatUrl(tab.url || ""),
     signedOut: Urls.isSignInUrl(tab.url || ""),
     isNewChat: Urls.isNewChatUrl(tab.url || "", provider),
   };
@@ -1311,6 +1322,12 @@ async function requireLaunch(launchId) {
 const uiHandlers = {
   async "cp:state"(message) {
     const status = await refreshStatus({ force: message.refresh === true });
+    const currentTab = describeTab(await currentProviderTab());
+    if (currentTab?.conversationUrl && !currentTab.temporary) {
+      // Catch missed same-document navigation events when the worker wakes.
+      // A URL alone can only offer a manual link, never confirm a send.
+      await handleTabUrl(currentTab.tabId, currentTab.conversationUrl);
+    }
     const launches = Object.values(await readLaunches())
       .sort((left, right) => Date.parse(right.startedAt || 0) - Date.parse(left.startedAt || 0))
       .map(publicLaunch);
@@ -1324,7 +1341,7 @@ const uiHandlers = {
       pending: (status.pending || []).filter((item) => !known.has(item.id)),
       launches,
       settings: await getSettings(),
-      currentTab: describeTab(await currentProviderTab()),
+      currentTab,
       sidePanel: Boolean(chrome.sidePanel),
     };
   },
@@ -1423,6 +1440,9 @@ const uiHandlers = {
       throw new UserFacingError(
         `This ${Urls.providerLabel(info.provider)} tab does not have a saved conversation link yet. Send the first message, then try again.`
       );
+    }
+    if (message.expectedUrl !== undefined && message.expectedUrl !== info.conversationUrl) {
+      throw new UserFacingError("The active chat changed. Refresh Coursepath and check the chat title before linking.");
     }
     const fields = { topic: message.topic, url: info.conversationUrl, title: message.title, purpose: message.purpose };
     return onceRecent(`save-current:${JSON.stringify(fields)}`, async () => {

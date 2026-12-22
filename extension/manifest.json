@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Coursepath Bridge",
   "short_name": "Coursepath",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Start and resume ChatGPT and Claude study chats from your local Coursepath app.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0gm8Tr+htvNNcxAbng63mTGyuw5KWCoFgUMxlcgXN87/t/2GPvu7lb2LB8z0QUcyrnxiOTuzBnRz+EeBNNEWOJjTEcTvegOpM28Ry6biu4TegLHWIO6Utc9/joHz6iLywGShmgRk5sRFeX5jdwOTyT5OJ4wlOANt6XZBTAcdYZRpygvygGItq/DJ2MtK17nhM1lZrO/eRiu5UceqH94pQ8VJZzin9PoidtZpJwDEMwFkrrfothxgGeINuK4HiTBhpB2dWPtDF7c5s5qRRFkmQeS0k0a5zQl8T+CaNoZjzwg2LlUPQMiGU7crr8k9E1fHrEnAZ8jrpJLghfgtFKmwHwIDAQAB",
   "minimum_chrome_version": "116",
@@ -16,7 +16,13 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "Coursepath"
+    "default_title": "Coursepath · Link this chat",
+    "default_popup": "ui/popup.html"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": { "default": "Alt+Shift+L" }
+    }
   },
   "side_panel": {
     "default_path": "ui/sidepanel.html"

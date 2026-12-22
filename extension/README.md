@@ -25,8 +25,8 @@ There is no build step and no dependencies.
 ## Pair with Coursepath
 
 1. Open the Coursepath app (it serves on `http://127.0.0.1:8765`).
-2. Open **Accounts → Browser extension** and choose **Create pairing code**. The code works once and expires after 5 minutes.
-3. Enter the code (like `ABCD-EFGH`) on the extension's options page. Accounts shows **Paired** within a couple of seconds.
+2. Choose **Browser extension** in the sidebar and select **Create pairing code**. The code works once and expires after 5 minutes.
+3. Enter the code on the extension's options page. The app shows **Paired** within a couple of seconds.
 
 The server stores only a hash of the token, bound to this extension's origin. The extension keeps the token in its own IndexedDB (the `chrome-extension://` origin), read only by the service worker: content scripts on chatgpt.com and claude.ai cannot reach it, unlike `chrome.storage.local`. It persists across browser restarts and is removed with the extension. Versions that kept the token in `chrome.storage.local` have it moved on first start and the old copy erased (if the move fails, the old copy is still erased and you pair again).
 
@@ -43,8 +43,11 @@ curl -s -X POST -H 'Content-Type: application/json' -d '{}' \
 
 ## Using it
 
-- **Chrome:** click the toolbar icon to open the side panel.
-- **Brave or any browser without `chrome.sidePanel`:** the toolbar icon opens a popup with the same controls. Because popups close when you click into the page, use **Open the full panel in a tab** for longer sessions.
+Open a ChatGPT or Claude conversation and click **Coursepath Bridge** in the browser toolbar. The suggested shortcut is **⌥⇧L** on macOS. If it's already taken, change it in the browser's extension shortcuts.
+
+Check the chat title and choose **Link** beside the lesson. You can search for a course and section number together, such as `CS109 1.2`. Suggestions use the launch or tab title locally. Linking always requires a click unless the extension witnessed the original lesson send. Existing links are shown first, with **Archive** and **Restore**. Saving a link by hand leaves progress untouched.
+
+For an update, reload the existing unpacked extension at `chrome://extensions`. Removing it clears the pairing. Refresh any already-open provider tabs before launching a new lesson.
 
 ### Launches from the Coursepath app
 

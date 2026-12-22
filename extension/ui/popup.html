@@ -16,29 +16,34 @@
   <div id="notice" class="notice" role="status" hidden></div>
   <main>
     <section id="setup" class="card" hidden></section>
-    <section id="current-tab" class="card" hidden></section>
-    <section id="launch-area" aria-label="Active launches"></section>
-    <section id="browse" hidden>
-      <p class="section-title">Topics</p>
+    <section id="current-tab" hidden></section>
+    <details id="launch-area" hidden>
+      <summary id="launch-summary">Lesson launches</summary>
+      <div id="launch-list" class="topic-list"></div>
+    </details>
+    <section id="browse" aria-label="Find a lesson" hidden>
       <div class="search-row">
-        <input id="search" type="search" placeholder="Search topics and saved chats" autocomplete="off" aria-label="Search topics and saved chats">
-        <select id="filter" aria-label="Filter topics">
+        <input id="search" type="search" placeholder="Course or lesson, e.g. CS229 1.2" autocomplete="off" aria-label="Search by course, lesson or chat">
+        <select id="filter" aria-label="Filter lessons">
           <option value="all">All</option>
+          <option value="studying">In progress</option>
           <option value="linked">With chats</option>
           <option value="sections">Sections</option>
           <option value="concept">Concepts</option>
-          <option value="thread">App chats</option>
         </select>
       </div>
-      <div class="provider-row">
-        <span>Start new chats in</span>
-        <span class="segmented" role="radiogroup" aria-label="Provider for new chats">
-          <button type="button" role="radio" data-provider="chatgpt" aria-checked="false">ChatGPT</button>
-          <button type="button" role="radio" data-provider="claude" aria-checked="false">Claude</button>
-        </span>
-      </div>
-      <div id="concept-start" hidden></div>
-      <ul id="topics" class="topic-list"></ul>
+      <ul id="topics" class="topic-list" aria-label="Matching lessons"></ul>
+      <details id="extra-options">
+        <summary>New chat options</summary>
+        <div class="provider-row">
+          <span>Start new chats in</span>
+          <span class="segmented" role="radiogroup" aria-label="Provider for new chats">
+            <button type="button" role="radio" data-provider="chatgpt" aria-checked="false">ChatGPT</button>
+            <button type="button" role="radio" data-provider="claude" aria-checked="false">Claude</button>
+          </span>
+        </div>
+        <div id="concept-start" hidden></div>
+      </details>
     </section>
   </main>
   <div id="popup-footer" class="footer" hidden>

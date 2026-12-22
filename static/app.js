@@ -778,27 +778,7 @@ function renderCourse(course) {
     const select = event.target.closest(".section-status");
     if (!select) return;
     const before = course.sections.find((section) => section.id === select.dataset.section).status;
-    const after = select.value;
-    const path = `/api/courses/${encodeURIComponent(course.id)}/sections/${encodeURIComponent(select.dataset.section)}`;
-    const saveStatus = (status, expected_status) => request(path, {
-      method: "POST", headers: JSON_HEADERS, body: JSON.stringify({status, expected_status}),
-    });
-    select.disabled = true;
-    try {
-      await saveStatus(after, before);
-      await loadState();
-      toast(`Marked ${statusLabel(after)}`, async () => {
-        try {
-          await saveStatus(before, after);
-          toast("Progress restored");
-        } catch (error) { toast(error.message); }
-        await loadState();
-      });
-    } catch (error) {
-      select.value = before;
-      toast(error.message);
-      await loadState();
-    } finally { select.disabled = false; }
+await saveSectionStatus(select, course.id, select.dataset.section, before);
   });
   main.querySelector(".course-detail").addEventListener("click", (event) => {
     const button = event.target.closest("[data-study-section], [data-open-conversation]");
@@ -2004,6 +1984,10 @@ function renderBrowserChatChoices() {
     BridgeUI.conversationsForTopic(bridgeConversations(), active.topic, state.data?.courses || []),
   );
   const latest = BridgeUI.latestActiveConversation(conversations);
+  if (active.waitingForLink && latest && !active.waitingForLink.has(latest.id)) {
+    active.waitingForLink = null;
+    setBrowserChatStatus(`Linked to ${BridgeUI.providerLabel(latest.provider)}. Reopen this conversation here or in Saved chats.`);
+  }
   const pill = el("bridgeChoiceStatus");
   pill.textContent = paired ? "Extension paired" : unavailable ? "Extension unavailable" : state.bridge ? "Manual setup" : "Checking extension…";
   pill.classList.toggle("ready", paired);
@@ -2178,6 +2162,7 @@ async function startFreshBrowserChat(provider) {
       reason: active.reason,
       studyContext: active.studyContext,
     });
+    active.waitingForLink = new Set(bridgeConversations().map(item => item.id));
     const result = await request("/api/bridge/launches", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(payload) });
     openExternalUrl(BridgeUI.newChatUrl(provider));
     if (state.activeTopic !== active) return;

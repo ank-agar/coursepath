@@ -44,9 +44,13 @@
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  function locate() {
+  function liveComposer() {
     const composer = Dom.firstVisible(document, selectors.composer);
-    const usable = composer && Dom.isEditableComposer(composer) ? composer : null;
+    return composer && Dom.isEditableComposer(composer) ? composer : null;
+  }
+
+  function locate() {
+    const usable = liveComposer();
     const container = usable ? Dom.closestContainer(usable, selectors.composerContainer) : null;
     const inputs = Dom.queryAll(container || document, selectors.fileInput);
     const fallbackInputs = inputs.length ? inputs : Dom.queryAll(document, selectors.fileInput);
@@ -80,13 +84,16 @@
   }
 
   /** Never prepare a saved conversation, or a page this launch's message was already sent from. */
-  function refusal(launchId) {
-    if (Urls.canonicalConversationUrl(location.href)) {
-      return `This ${adapter.label} tab shows a saved conversation. Coursepath only prepares new chats: press Retry launch to open a fresh one.`;
+  function refusal(launchId, watchId) {
+    if (!Urls.isNewChatUrl(location.href, adapter.id)) {
+      return `Coursepath only prepares new ${adapter.label} chats. Press Retry launch to open a fresh one.`;
     }
     const status = watcher.status();
-    if (status.launchId === launchId && (status.sent || status.done)) {
-      return "This launch's message was already sent from this tab. Press Retry launch to open a fresh chat.";
+    if (status.pending || status.sent || status.done) {
+      return "Send was detected in this tab. Check the chat before retrying.";
+    }
+    if (!alive || !status.armed || status.launchId !== launchId || status.watchId !== watchId) {
+      return "This tab is no longer watching this lesson. Press Retry launch.";
     }
     return "";
   }
@@ -133,13 +140,14 @@
   async function attach(message) {
     const name = String(message.name || "");
     const file = finishTransfer(message.transferId, message.launchId, name);
-    const refused = refusal(message.launchId);
+    const { watchId } = watcher.status();
+    const refused = refusal(message.launchId, watchId);
     if (refused) return { ok: false, error: refused };
     const context = locate();
     if (!context.composer) return { ok: false, error: `Could not find the ${adapter.label} message box.` };
-    const scope = context.container || document;
-    const state = () => Dom.attachmentState(scope, selectors.attachment, name, context.composer);
-    const baseline = state();
+    const state = ({ composer, container }) =>
+      Dom.attachmentState(container, selectors.attachment, name, composer);
+    const baseline = state(context);
     const previous = handedOver.get(message.launchId) || null;
     const decision = Dom.repeatAttachDecision(previous, name, baseline, message.force);
     if (decision === "attached") {
@@ -158,10 +166,13 @@
     }
 
     for (const method of adapter.attachOrder) {
-      if (state().exact > 0) return { ok: true, alreadyAttached: true, method: "existing", verified: "confirmed" };
       const fresh = locate();
+      if (!fresh.composer || Dom.promptPresence(Dom.composerText(fresh.composer), fingerprint) !== "full") {
+        return { ok: false, error: "The lesson prompt changed. Check your draft and attach the PDF manually." };
+      }
+      if (state(fresh).exact > 0) return { ok: true, alreadyAttached: true, method: "existing", verified: "confirmed" };
       const strategy = Dom.attachStrategies[method];
-      const attempt = { ...fresh, container: fresh.container || scope, executed: false };
+      const attempt = { ...fresh, executed: false };
       try {
         if (strategy) strategy(attempt, file);
       } catch (_error) {
@@ -170,12 +181,15 @@
       if (!attempt.executed) continue; // Nothing reached the page, so the next method cannot duplicate it.
       handedOver.set(message.launchId, { name, method, verified: null });
       const verified = await Dom.waitFor(() => {
-        const now = state();
+        if (refusal(message.launchId, watchId)) return "stopped";
+        const live = locate();
+        if (!live.composer) return null;
+        const now = state(live);
         if (now.exact > 0) return "confirmed";
         if (now.prefix > baseline.prefix || now.total > baseline.total) return "likely";
         return null;
       }, adapter.attachWaitMs || 7000);
-      if (verified) {
+      if (verified && verified !== "stopped") {
         handedOver.set(message.launchId, { name, method, verified });
         return { ok: true, method, verified };
       }
@@ -199,62 +213,60 @@
   async function insert(message) {
     const text = String(message.text || "");
     if (!text.trim()) return { ok: false, error: "The prompt is empty." };
-    const refused = refusal(message.launchId);
-    if (refused) return { ok: false, error: refused };
-    const fingerprint = Dom.promptFingerprint(text);
-    let { composer } = locate();
-    if (!composer) return { ok: false, error: `Could not find the ${adapter.label} message box.` };
-    const presence = () => Dom.promptPresence(Dom.composerText(composer), fingerprint);
-
-    const initial = presence();
-    if (initial === "full") return { ok: true, alreadyInserted: true, method: "existing" };
-    if (initial === "other") {
-      // ChatGPT can mirror an unsent draft into another new-chat tab. It is
-      // safe to replace only an exact prompt from another Coursepath launch;
-      // any user-written draft is still left untouched.
-      if (Dom.matchesKnownPrompt(Dom.composerText(composer), message.replaceablePrompts)) {
-        Dom.clearComposer(composer);
-      } else {
-        return {
-          ok: false,
-          error: "The message box already has other text. Clear it and press Insert text only, or use Copy prompt.",
-        };
-      }
-    }
-    if (initial === "partial" || initial === "duplicate") Dom.clearComposer(composer);
-
-    const tried = [];
-    for (const method of adapter.insertOrder) {
-      composer = locate().composer || composer;
-      const current = presence();
-      if (current === "full") return { ok: true, method: tried[tried.length - 1] || "existing" };
-      // Anything in the box now came from an earlier attempt in this call.
-      if (current !== "empty") Dom.clearComposer(composer);
-      const strategy = Dom.insertStrategies[method];
-      let performed = false;
-      try {
-        performed = Boolean(strategy && strategy(composer, text));
-      } catch (_error) {
-        performed = false;
-      }
-      if (!performed) continue;
-      tried.push(method);
-      const settled = await Dom.waitFor(() => (presence() === "full" ? "full" : null), 2500);
-      if (settled) {
-        // Give the editor a moment to finish any async handling, then confirm
-        // the prompt is still there exactly once.
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        if (presence() === "full") return { ok: true, method };
-      }
-    }
-    const final = presence();
-    if (final !== "empty" && final !== "full") Dom.clearComposer(composer);
-    return {
-      ok: false,
-      error: tried.length
-        ? `Tried ${tried.join(", ")} but could not confirm the prompt in the message box. Use Copy prompt and paste it.`
-        : "Could not insert the prompt. Use Copy prompt and paste it.",
+    const { watchId } = watcher.status();
+    const draftError = "Check the existing draft before using Insert text only. Coursepath left it in place.";
+    let edited = false;
+    let writing = false;
+    const onEdit = (event) => {
+      if (event.isTrusted && !writing && liveComposer()?.contains(event.target)) edited = true;
     };
+    const stopped = () => refusal(message.launchId, watchId) || (edited && draftError);
+    // The editor can be remounted between attempts. Never infer ownership
+    // from a partial fingerprint, even if it shares a lesson's boilerplate.
+    const normalize = value => value.replace(/\s+/g, " ").trim();
+    const expected = normalize(text);
+    let attempted = false;
+    window.addEventListener("beforeinput", onEdit, true);
+    try {
+      for (const method of adapter.insertOrder) {
+        const error = stopped();
+        if (error) return { ok: false, error };
+        const composer = liveComposer();
+        if (!composer) return { ok: false, error: `Could not find the ${adapter.label} message box.` };
+        const draft = normalize(Dom.composerText(composer));
+        if (draft === expected) return { ok: true, alreadyInserted: true, method: "existing" };
+        if (draft) {
+          // ChatGPT may mirror a previous lesson into a new tab. Only replace
+          // an intact known draft, including punctuation and case.
+          if (attempted || !message.replaceablePrompts?.some(prompt => normalize(prompt) === draft)) {
+            return { ok: false, error: draftError };
+          }
+          Dom.clearComposer(composer);
+          if (stopped() || liveComposer() !== composer || Dom.composerText(composer).trim()) {
+            return { ok: false, error: draftError };
+          }
+        }
+        let performed = false;
+        try {
+          writing = true;
+          performed = Dom.insertStrategies[method]?.(composer, text);
+        } catch (_error) {
+          // A strategy can fail after changing the composer. Recheck before retrying.
+        } finally {
+          writing = false;
+        }
+        attempted = true;
+        if (!performed) continue;
+        const settled = await Dom.waitFor(() => stopped() || presenceNow() === "full", 2500);
+        if (settled && !stopped()) {
+          await sleep(300);
+          if (!stopped() && presenceNow() === "full") return { ok: true, method };
+        }
+      }
+      return { ok: false, error: stopped() || "Could not verify the prompt. Check the draft before pasting a copy." };
+    } finally {
+      window.removeEventListener("beforeinput", onEdit, true);
+    }
   }
 
   // -- Send detection -----------------------------------------------------------
@@ -263,7 +275,7 @@
 
   /** How the composer relates to the watched prompt; never the text itself. */
   function presenceNow() {
-    const { composer } = locate();
+    const composer = liveComposer();
     if (!composer) return "missing";
     return Dom.promptPresence(Dom.composerText(composer), fingerprint);
   }
@@ -278,7 +290,15 @@
     for (const selector of selectors.sendButton || []) {
       try {
         const button = node.closest(selector);
-        if (button) return button;
+        if (!button || !button.isConnected || button.disabled) continue;
+        const { composer, container } = locate();
+        if (!composer) return null;
+        // The submit button can be a sibling of the inner editor container,
+        // or a provider-specific control rendered outside the form.
+        if (container?.contains(button) || button.form?.contains(composer)) return button;
+        // Outside a form, require an explicit ID from the provider adapter.
+        // Generic aria-label and submit selectors alone are too broad.
+        if (selector.includes("#") || selector.includes("[data-testid")) return button;
       } catch (_error) {
         // Ignore unsupported selectors.
       }
@@ -336,8 +356,7 @@
     "click",
     (event) => {
       if (!alive || !event.isTrusted || !watcher.status().armed) return;
-      const button = sendButtonFor(event.target);
-      if (button && inComposerArea(button)) return noteSend();
+      if (sendButtonFor(event.target)) return noteSend();
       if (isLink(event.target)) noteInterruption("link");
       else if (!inComposerArea(event.target)) noteInterruption("click");
     },
@@ -377,16 +396,23 @@
   /** A send/link decision: retried until the service worker acknowledges it. */
   async function deliver(message) {
     for (let attempt = 0; attempt < 4 && alive; attempt += 1) {
+      const status = watcher.status();
+      if (status.watchId !== message.watchId || status.launchId !== message.launchId) return null;
+      if (attempt && message.type === "cp:conversation-linkable" &&
+          Urls.canonicalConversationUrl(location.href, adapter.id)?.url !== message.url) return null;
       try {
         const reply = await chrome.runtime.sendMessage(message);
-        if (reply && reply.ok) return reply;
+        // During SPA navigation the browser may briefly report the old sender URL.
+        const transient = message.type === "cp:conversation-linkable" &&
+          reply?.accepted === false && reply.reason === "url-mismatch";
+        if (reply?.ok && !transient) return reply;
       } catch (_error) {
         if (!chrome.runtime || !chrome.runtime.id) {
           shutdown();
           return null;
         }
       }
-      await sleep(300 * (attempt + 1));
+      if (attempt < 3) await sleep(300 * (attempt + 1));
     }
     return null;
   }
@@ -476,8 +502,9 @@
     navigationApi.addEventListener("currententrychange", (event) =>
       checkUrl(Boolean(event && event.navigationType === "traverse"))
     );
+  } else {
+    window.addEventListener("popstate", (event) => checkUrl(event.isTrusted), true);
   }
-  window.addEventListener("popstate", () => checkUrl(true), true);
   urlPoll = setInterval(() => checkUrl(false), 500);
   notify({ type: "cp:content-ready", url: location.href });
 })();

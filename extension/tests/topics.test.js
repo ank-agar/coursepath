@@ -3,6 +3,15 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const Topics = require("../lib/topics.js");
 
+test("suggestions match clear titles or explicit course numbers, never ambiguous matches", () => {
+  const entries = ["CS101 · 1.1 · Probability", "CS101 · 1.2 · Equally Likely Outcomes"]
+    .map((label, i) => ({label, topic_key: "k" + i, topic: {kind: "sections"}}));
+  assert.equal(Topics.suggestedLesson(entries, "Teach Equally Likely Outcomes"), "k1");
+  assert.equal(Topics.suggestedLesson(entries, "CS101 1.1 review"), "k0");
+  assert.equal(Topics.suggestedLesson(entries, "Teach me probability"), null);
+  assert.equal(Topics.suggestedLesson([...entries, {...entries[1], topic_key:"k2"}], "Equally likely outcomes"), null);
+});
+
 const topics = [
   {
     topic_key: "sections:cs:cs-1",

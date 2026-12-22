@@ -8,7 +8,7 @@
   const Bytes = globalThis.CoursepathBytes;
 
   const isPopup = document.body.classList.contains("popup");
-  const RENDER_LIMIT = 150;
+  const RENDER_LIMIT = 30;
   const PHASE_LABELS = {
     claimed: "Starting",
     opening: "Opening chat",
@@ -24,6 +24,11 @@
   const view = {
     state: null,
     topics: [],
+    searchEntries: [],
+    saving: false,
+    topicRequest: 0,
+    stateRequest: 0,
+    launchSignature: "",
     topicsLoaded: false,
     topicsError: "",
     topicsDirty: false,
@@ -43,6 +48,8 @@
     setup: document.getElementById("setup"),
     currentTab: document.getElementById("current-tab"),
     launchArea: document.getElementById("launch-area"),
+    launchSummary: document.getElementById("launch-summary"),
+    launchList: document.getElementById("launch-list"),
     browse: document.getElementById("browse"),
     search: document.getElementById("search"),
     filter: document.getElementById("filter"),
@@ -59,30 +66,73 @@
 
   const connected = () => Boolean(view.state && view.state.paired && view.state.connection.ok);
   const provider = () => (view.state && view.state.settings.provider) || "chatgpt";
+  function currentChatUrl() {
+    const tab = view.state?.currentTab;
+    return connected() && tab?.provider && !tab.temporary && !tab.signedOut ? tab.conversationUrl : null;
+  }
+
+  function linkedChat(topic, url) {
+    return url && topic.conversations?.find((chat) => chat.url === url);
+  }
 
   // -------------------------------------------------------------------------
   // Data loading
   // -------------------------------------------------------------------------
 
   async function loadState(refresh = false) {
+    const request = ++view.stateRequest;
     try {
-      view.state = await send("cp:state", { refresh });
+      const state = await send("cp:state", { refresh });
+      if (request !== view.stateRequest) return;
+      const wasConnected = connected();
+      const previousUrl = currentChatUrl();
+      const previousTitle = view.state?.currentTab?.title;
+      view.state = state;
+      const changed = wasConnected !== connected() || previousUrl !== currentChatUrl();
       renderChrome();
+      if (!connected()) {
+        view.topicRequest++;
+        view.topicsLoaded = false;
+        view.topics = [];
+        view.searchEntries = [];
+        view.topicsError = "";
+        return;
+      }
+      if (changed || refresh) {
+        renderCurrentTab();
+        renderTopics({ force: changed });
+        if (isPopup && !wasConnected && currentChatUrl()) els.search.focus({ preventScroll: true });
+        await loadTopics();
+      } else if (!currentChatUrl() || previousTitle !== state.currentTab?.title) {
+        renderCurrentTab();
+        renderTopics();
+      }
     } catch (error) {
-      notify(error.message);
+      if (request === view.stateRequest) notify(error.message);
     }
   }
 
   async function loadTopics() {
     if (!connected()) return;
+    const request = ++view.topicRequest;
     try {
       const result = await send("cp:topics");
+      if (request !== view.topicRequest) return;
       view.topics = result.topics || [];
+      const courses = new Map((result.courses || []).map((course) => [course.id, course]));
+      // Keep lessons in reading order within each group, even after saving a link.
+      view.searchEntries = view.topics.map((topic) => {
+        const course = courses.get(topic.topic.course_id);
+        const label = [topic.label, course?.name, course?.code].join(" ");
+        return { ...topic, label, original: topic };
+      }).sort((a, b) => Number(b.status === "studying") - Number(a.status === "studying"));
       view.topicsLoaded = true;
       view.topicsError = "";
     } catch (error) {
+      if (request !== view.topicRequest) return;
       view.topicsError = error.message;
     }
+    renderCurrentTab();
     renderTopics();
   }
 
@@ -107,9 +157,9 @@
     }
     els.footer.hidden = !isPopup;
     renderSetup();
-    els.currentTab.hidden = true;
+    els.currentTab.hidden = !ok;
     renderLaunches();
-    els.browse.hidden = true;
+    els.browse.hidden = !ok;
   }
 
   function renderSetup() {
@@ -146,42 +196,52 @@
 
   function renderCurrentTab() {
     const tab = view.state.currentTab;
-    if (!tab || !tab.provider || !connected()) {
-      els.currentTab.hidden = true;
+    const url = currentChatUrl();
+    const label = Urls.providerLabel(tab?.provider);
+    const heading = h("h1", { text: "Link this chat" });
+    if (!url) {
+      let hint = "Open a conversation in ChatGPT or Claude to link it to a lesson.";
+      if (tab?.signedOut) hint = `Sign in to ${label} and open a saved conversation.`;
+      else if (tab?.temporary) hint = `Temporary or incognito chats cannot be linked. Open a saved ${label} conversation.`;
+      else if (tab?.isNewChat) hint = `Send your first message in ${label} to get a conversation link.`;
+      els.currentTab.replaceChildren(heading, h("span", { class: "muted", text: hint }));
       return;
     }
-    const label = Urls.providerLabel(tab.provider);
-    let hint;
-    let level = "";
-    if (tab.signedOut) {
-      hint = `You appear to be signed out of ${label}.`;
-      level = "error-text";
-    } else if (tab.temporary) {
-      hint = `Temporary/incognito ${label} chat: the provider will not save it, so Coursepath cannot link it.`;
-      level = "warning";
-    } else if (tab.conversationUrl) {
-      hint = "Open a topic below and press Save current chat here to link this chat.";
-    } else if (tab.isNewChat) {
-      hint = "New chat. Send the first message, then you can save it to a topic.";
-    } else {
-      hint = "This page is not a conversation.";
+    const links = [];
+    for (const topic of view.topics) {
+      const chat = linkedChat(topic, url);
+      if (!chat) continue;
+      const action = chat.archived ? "Restore" : "Archive";
+      links.push(h("li", { class: chat.archived ? "archived" : "" },
+        h("span", {}, h("strong", { text: chat.archived ? "Archived · " : "Linked · " }), topic.label),
+        h("button", {
+          class: "button link", type: "button", "aria-label": `${action} link to ${topic.label}`,
+          onclick: (event) => updateConversation(event.currentTarget, chat.id, { archived: !chat.archived }),
+        }, action)
+      ));
     }
-    els.currentTab.replaceChildren(
-      h("span", { class: "section-title", text: `Current ${label} tab` }),
-      h("strong", { text: Topics.suggestedTitle(tab.title, tab.provider) || label }),
-      h("span", { class: level || "small muted", text: hint })
+    const title = Topics.suggestedTitle(tab.title, tab.provider) || url.split("/").pop().slice(0, 8);
+    els.currentTab.replaceChildren(heading, h("div", { class: "chat-title", title: url },
+      h("span", { class: "muted", text: label + " · " }), title),
+      ...(links.length ? [h("ul", { class: "lesson-links" }, links)] : [])
     );
-    els.currentTab.hidden = false;
   }
 
   function renderLaunches() {
     const state = view.state;
+    const signature = JSON.stringify([state.pending, state.launches, currentChatUrl()]);
+    if (view.launchSignature === signature) return;
+    view.launchSignature = signature;
+    const show = els.launchArea.hidden || !currentChatUrl();
     const cards = [];
     for (const pending of state.pending || []) cards.push(pendingCard(pending));
     for (const launch of state.launches || []) cards.push(launchCard(launch));
-    els.launchArea.replaceChildren(...(cards.length
-      ? [h("p", { class: "section-title", text: "Current lesson" }), h("div", { class: "topic-list" }, cards)]
-      : []));
+    const attention = state.launches?.some((launch) => launch.savePrompt || launch.error || launch.phase === "needs-attention");
+    els.launchArea.hidden = !cards.length;
+    els.launchSummary.textContent = `Lesson launches (${cards.length})${attention ? " · Needs attention" : ""}`;
+    if (show) els.launchArea.open = !currentChatUrl() && Boolean(state.pending?.length ||
+      state.launches?.some((launch) => launch.phase !== "linked" && launch.phase !== "closed"));
+    els.launchList.replaceChildren(...cards);
   }
 
   function pendingCard(launch) {
@@ -226,9 +286,8 @@
     // A closed or failed launch can still be prepared again in a new tab while
     // its prompt is known; only a linked launch is done for good.
     const canPrepare = !launch.url && launch.hasPrompt;
-    const currentTab = view.state.currentTab;
-    const canSaveCurrent =
-      launch.topic && currentTab && currentTab.conversationUrl && currentTab.provider && !currentTab.temporary && !launch.url;
+    const expectedUrl = currentChatUrl();
+    const canSaveCurrent = launch.topic && expectedUrl && !launch.url;
 
     const button = (text, onclick, extra = {}) => h("button", { class: "button", type: "button", onclick, ...extra }, text);
     const fallbacks = [];
@@ -254,7 +313,7 @@
     if (canSaveCurrent) {
       fallbacks.push(
         button("Save current chat", (event) =>
-          saveCurrent(event.currentTarget, launch.topic, { title: launch.title, purpose: launch.purpose })
+          saveCurrent(event.currentTarget, launch.topic, { title: launch.title, purpose: launch.purpose, expectedUrl })
         )
       );
     }
@@ -341,6 +400,16 @@
     return Boolean(active && els.topics.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName));
   }
 
+  function matchingLessons() {
+    // A section number like 1.2 also matches 1.2.1, but excludes 11.2 and 1.20.
+    const numbers = view.query.trim().split(/\s+/).filter((word) => /^\d+(?:\.\d+)+$/.test(word));
+    return Topics.searchTopics(view.searchEntries, view.query, view.filter)
+      .map((item) => item.original)
+      .filter((topic) => view.filter !== "studying" || topic.status === "studying")
+      .filter((topic) => !numbers.length || numbers.every((number) =>
+        topic.label.match(/\d+(?:\.\d+)+/g)?.some((part) => part === number || part.startsWith(number + "."))));
+  }
+
   function renderTopics({ force = false } = {}) {
     if (!force && topicsHaveFocus()) {
       view.topicsDirty = true;
@@ -353,17 +422,23 @@
       return;
     }
     if (!view.topicsLoaded) {
-      els.topics.replaceChildren(h("li", { class: "empty", text: "Loading topics…" }));
+      els.topics.replaceChildren(h("li", { class: "empty", text: "Loading lessons…" }));
       return;
     }
-    const matches = Topics.orderTopics(Topics.searchTopics(view.topics, view.query, view.filter));
+    const matches = matchingLessons();
     if (!matches.length) {
       els.topics.replaceChildren(
-        h("li", { class: "empty", text: view.query ? "No topics match. You can start a concept chat above." : "No topics yet. Import a course in Coursepath." })
+        h("li", { class: "empty", text: view.topics.length ? "No matching lessons. Try a different search or filter." : "Import a course in Coursepath to see its lessons here." })
       );
       return;
     }
-    const items = matches.slice(0, view.limit).map(topicItem);
+    const tab = view.state.currentTab;
+    const bound = view.state.launches?.find(launch => launch.tabId === tab?.tabId && !launch.url &&
+      !launch.capturedUrl && ["ready", "needs-attention"].includes(launch.phase));
+    const suggestion = currentChatUrl() && !view.query && view.filter === "all"
+      ? bound?.topicKey || Topics.suggestedLesson(matches, tab.title) : null;
+    if (suggestion) matches.sort((a, b) => Number(b.topic_key === suggestion) - Number(a.topic_key === suggestion));
+    const items = matches.slice(0, view.limit).map(topic => topicItem(topic, topic.topic_key === suggestion));
     if (matches.length > view.limit) {
       items.push(
         h("li", { class: "empty" }, h("button", { class: "button link", type: "button", onclick: () => { view.limit += RENDER_LIMIT; renderTopics({ force: true }); } }, `Show more (${matches.length - view.limit} hidden)`))
@@ -380,8 +455,7 @@
       return;
     }
     const topic = { kind: "concept", concept: query.slice(0, 300) };
-    const currentTab = view.state && view.state.currentTab;
-    const canSave = currentTab && currentTab.conversationUrl && !currentTab.temporary;
+    const expectedUrl = currentChatUrl();
     els.conceptStart.replaceChildren(
       h(
         "div",
@@ -392,20 +466,33 @@
           "div",
           { class: "actions" },
           h("button", { class: "button primary", type: "button", onclick: (event) => startFresh(event.currentTarget, topic, "") }, `Start fresh thread in ${Urls.providerLabel(provider())}`),
-          canSave ? h("button", { class: "button", type: "button", onclick: (event) => saveCurrent(event.currentTarget, topic, {}) }, "Save current chat here") : null
+          expectedUrl ? h("button", { class: "button", type: "button", onclick: (event) => saveCurrent(event.currentTarget, topic, { expectedUrl, label: query }) }, "Link this chat") : null
         )
       )
     );
     els.conceptStart.hidden = false;
   }
 
-  function topicItem(topic) {
+  function topicItem(topic, suggested = false) {
     const key = topic.topic_key;
     const open = view.expanded.has(key);
     const active = Topics.activeConversations(topic.conversations);
-    const sub = [Topics.kindLabel(topic)];
-    if (Array.isArray(topic.pages)) sub.push(`p${topic.pages[0]}–${topic.pages[1]}`);
+    const sub = [Array.isArray(topic.pages) ? `pp. ${topic.pages[0]}–${topic.pages[1]}` : Topics.kindLabel(topic)];
+    if (active.length) sub.push(`${active.length} chat${active.length === 1 ? "" : "s"}`);
     const status = Topics.statusLabel(topic.status);
+    const expectedUrl = currentChatUrl();
+    const linked = linkedChat(topic, expectedUrl);
+    if (suggested && !linked) sub.unshift("Suggested");
+    const action = linked?.archived ? "Restore" : "Link";
+    const link = linked && !linked.archived
+      ? h("span", { class: "linked", text: "✓ Linked" })
+      : h("button", {
+          type: "button", class: "button lesson-link", disabled: view.saving,
+          "aria-label": linked ? `Restore link to ${topic.label}` : `Link this chat to ${topic.label}`,
+          onclick: (event) => linked
+            ? updateConversation(event.currentTarget, linked.id, { archived: false })
+            : saveCurrent(event.currentTarget, topic.topic, { expectedUrl, label: topic.label, purpose: view.drafts.get(key) }),
+        }, action);
     const head = h(
       "button",
       {
@@ -419,10 +506,10 @@
         },
       },
       h("span", { class: "topic-label", text: topic.label }),
-      h("span", { class: "count", text: active.length ? `${active.length} chat${active.length === 1 ? "" : "s"}` : "" }),
+      h("span", { class: "disclosure", "aria-hidden": "true", text: open ? "⌄" : "›" }),
       h("span", { class: "topic-sub" }, sub.join(" · "), status ? " · " : "", status ? h("span", { class: `status ${topic.status}`, text: status }) : null)
     );
-    return h("li", { class: "topic" }, head, open ? topicBody(topic) : null);
+    return h("li", { class: "topic" }, h("div", { class: "lesson-row" }, head, expectedUrl ? link : null), open ? topicBody(topic) : null);
   }
 
   function topicBody(topic) {
@@ -430,8 +517,6 @@
     const showArchived = view.showArchived.has(key);
     const archivedCount = (topic.conversations || []).filter((item) => item.archived).length;
     const threads = Topics.numberedConversations(topic.conversations, showArchived);
-    const currentTab = view.state.currentTab;
-    const canSave = currentTab && currentTab.conversationUrl && !currentTab.temporary;
     const purposeInput = h("input", {
       type: "text",
       placeholder: "Purpose (optional), e.g. practice problems",
@@ -454,18 +539,7 @@
       h(
         "div",
         { class: "actions" },
-        h("button", { class: "button primary", type: "button", onclick: (event) => startFresh(event.currentTarget, topic.topic, view.drafts.get(key) || "") }, `Start fresh thread in ${Urls.providerLabel(provider())}`),
-        h(
-          "button",
-          {
-            class: "button",
-            type: "button",
-            disabled: !canSave,
-            title: canSave ? "Link the current chat tab to this topic" : "Open a saved ChatGPT or Claude chat first",
-            onclick: (event) => saveCurrent(event.currentTarget, topic.topic, { purpose: view.drafts.get(key) || "" }),
-          },
-          "Save current chat here"
-        )
+        h("button", { class: "button primary", type: "button", onclick: (event) => startFresh(event.currentTarget, topic.topic, view.drafts.get(key) || "") }, `Start fresh thread in ${Urls.providerLabel(provider())}`)
       )
     );
   }
@@ -561,6 +635,7 @@
         const result = await send(type, payload);
         if (successMessage) notify(successMessage, "ok");
         await loadState();
+        if (type === "cp:unlink-launch") await loadTopics();
         return result;
       } catch (error) {
         notify(error.message);
@@ -575,13 +650,27 @@
     if (result) window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  async function saveCurrent(button, topic, { title, purpose }) {
+  async function saveCurrent(button, topic, { title, purpose, expectedUrl, label }) {
+    if (view.saving) return;
+    if (!expectedUrl || expectedUrl !== currentChatUrl()) {
+      notify("The active chat changed. Check its title and try again.");
+      return;
+    }
     const tab = view.state.currentTab;
-    const suggested = tab ? Topics.suggestedTitle(tab.title, tab.provider) : "";
-    const result = await act(button, "cp:save-current", { topic, title: title || suggested || "", purpose: purpose || "" });
-    if (result) {
-      notify(result.created ? "Saved the current chat to this topic." : "That chat was already saved here; marked as opened.", "ok");
+    view.saving = true;
+    const original = button.textContent;
+    button.textContent = "Linking…";
+    try {
+      const result = await act(button, "cp:save-current", {
+        topic, expectedUrl, title: title || Topics.suggestedTitle(tab.title, tab.provider), purpose: purpose || "",
+      });
+      if (!result) return await loadState(true);
+      notify(result.created ? `Linked to ${label || title || "this lesson"}` : "This chat is already linked here.", "ok");
       await loadTopics();
+    } finally {
+      view.saving = false;
+      button.textContent = original;
+      renderTopics();
     }
   }
 
@@ -599,7 +688,8 @@
   }
 
   async function updateConversation(button, conversationId, updates) {
-    const result = await act(button, "cp:update-conversation", { conversationId, updates });
+    const message = "archived" in updates ? (updates.archived ? "Link archived." : "Link restored.") : "Changes saved.";
+    const result = await act(button, "cp:update-conversation", { conversationId, updates }, message);
     if (result) await loadTopics();
     return result;
   }
@@ -668,11 +758,13 @@
   els.search.addEventListener("input", () => {
     view.query = els.search.value;
     view.limit = RENDER_LIMIT;
+    els.topics.scrollTop = 0;
     renderTopics({ force: true });
   });
   els.filter.addEventListener("change", () => {
     view.filter = els.filter.value;
     view.limit = RENDER_LIMIT;
+    els.topics.scrollTop = 0;
     renderTopics({ force: true });
   });
   for (const button of els.providerButtons) {
@@ -698,6 +790,7 @@
       view.state.launches = launches;
       view.state.pending = (view.state.pending || []).filter((item) => item.id !== message.launch.id);
       renderLaunches();
+      if (message.launch.phase === "linked") loadTopics();
     } else if (message.type === "cp:launch-removed") {
       view.state.launches = view.state.launches.filter((item) => item.id !== message.launchId);
       renderLaunches();

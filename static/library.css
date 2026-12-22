@@ -80,6 +80,36 @@
   margin-top: 3px;
 }
 .library-note { display: block; font-size: .9em; white-space: pre-line; margin-top: 6px; }
+.library-chat-content { flex: 1; min-width: 0; padding-block: 11px; }
+.library-chat-content .chat-destination { width: 100%; padding-block: 3px; }
+.chat-lessons { margin: 4px 15px 0 47px; font-size: max(12px, .82em); }
+.chat-lessons summary { width: fit-content; padding-block: 4px; cursor: pointer; color: var(--muted); }
+.linked-lesson { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+.linked-lesson + .linked-lesson { margin-top: 4px; }
+.lesson-link {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 4px 0;
+  border: 0;
+  color: var(--blue);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.lesson-link .library-icon { color: inherit; width: 15px; height: 15px; }
+.lesson-link:hover, .chat-lessons summary:hover { text-decoration: underline; }
+.linked-lesson select {
+  padding: 3px 6px;
+  min-height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+.uncovered-study-card:focus { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .library-filters { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; font-size: .9em; }
 .library-filters input[type=search], .library-filters select {
   height: 34px;
@@ -131,7 +161,9 @@
   .course-destination .percentage { grid-area: 1 / 2; }
   .course-destination .segmented-bar { grid-column: 1 / -1; height: 5px; margin-top: 4px; }
   .chat-library .library-chat { flex-wrap: wrap; padding-bottom: 12px; }
-  .chat-library .chat-destination { flex-basis: 100%; padding-left: 0; }
+  .library-chat-content { flex-basis: 100%; padding-bottom: 0; }
+  .chat-library .chat-destination { padding-left: 0; }
+  .chat-lessons { margin-inline: 0; }
 }
 @media (max-width: 820px) {
   .sidebar, #courseNav, #paperNav, .sidebar-tools { display: flex; flex-direction: row; gap: 3px; padding-block: 0; }

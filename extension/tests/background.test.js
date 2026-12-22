@@ -308,10 +308,10 @@ function createBrowser() {
       });
     },
     /** A message from the content script in a provider tab's top frame. */
-    sendContent(tabId, type, payload = {}) {
+    sendContent(tabId, type, payload = {}, frameUrl) {
       return new Promise((resolve) => {
         const tab = tabs.get(tabId);
-        const sender = { id: EXTENSION_ID, frameId: 0, url: tab.url, tab: snapshot(tab) };
+        const sender = { id: EXTENSION_ID, frameId: 0, url: frameUrl || tab.url, tab: snapshot(tab) };
         const handlers = listeners.filter((entry) => entry.event === "runtime.onMessage");
         for (const item of handlers) item.fn({ type, ...payload }, sender, resolve);
       });
@@ -734,6 +734,52 @@ test("a send then a new URL links once, even with duplicate URL events and confi
   await browser.sendContent(tabId, "cp:conversation-linkable", { ...base, url: CHATGPT_CHAT });
   await realSleep(200);
   assert.deepEqual(server.results.filter((item) => item.ok).map((item) => item.url), [CHATGPT_CHAT]);
+});
+
+test("a transient ChatGPT address may settle only on the current tab's verified URL", async (t) => {
+  const { browser, start } = setup(t);
+  start();
+  const { launchId, launch } = await readyPanelLaunch(browser);
+  const meta = { launchId, watchId: launch.watchId };
+  const local = "https://chatgpt.com/c/local-chatgpt%3A00000000-1111-4222-8333-444444444444";
+  await browser.sendContent(launch.tabId, "cp:send-observed", meta);
+  browser.pushUrl(launch.tabId, CHATGPT_CHAT);
+  const confirm = (url, frame) => browser.sendContent(launch.tabId, "cp:conversation-linkable", {...meta, url}, frame);
+  assert.equal((await confirm(CHATGPT_OLD, local)).accepted, false);
+  assert.equal((await confirm(CHATGPT_CHAT, CHATGPT_OLD)).accepted, false);
+  assert.equal((await confirm(CHATGPT_CHAT, local)).accepted, true);
+  assert.equal((await waitForPhase(browser, launchId, "linked")).url, CHATGPT_CHAT);
+});
+
+test("manual linking rejects changed tabs and never falls back to a background chat", async (t) => {
+  const { browser, server, start } = setup(t);
+  start();
+  const tab = browser.openTab(CHATGPT_CHAT);
+  await until(() => browser.tabs.get(tab.id).url === CHATGPT_CHAT);
+  const save = () => browser.sendUi("cp:save-current", { topic: {kind: "concept", concept: "Bayes rule"}, expectedUrl: CHATGPT_CHAT });
+  browser.pushUrl(tab.id, CHATGPT_OLD);
+  assert.equal((await save()).ok, false);
+  browser.pushUrl(tab.id, "https://example.org/");
+  browser.openTab(CHATGPT_CHAT);
+  await realSleep(50);
+  assert.equal((await browser.sendUi("cp:state")).currentTab, null);
+  assert.equal((await save()).ok, false);
+  assert.equal(server.results.length, 0);
+  browser.pushUrl(tab.id, CHATGPT_CHAT);
+  assert.equal((await save()).ok, true);
+  assert.equal(server.results[0].url, CHATGPT_CHAT);
+});
+
+test("a watch failure stops a launch before a prompt or PDF is added", async (t) => {
+  const { browser, start } = setup(t);
+  browser.contentOverrides["cp:watch"] = () => ({ok:false});
+  start();
+  const {launchId} = await browser.sendUi("cp:start-fresh", {
+    provider:"chatgpt", topic:{kind:"concept", concept:"Bayes rule"}
+  });
+  const launch = await waitForPhase(browser, launchId, "needs-attention");
+  assert.equal(browser.sent(launch.tabId, "cp:insert").length, 0);
+  assert.match(launch.error, /watch/);
 });
 
 test("a stale watch (previous binding) cannot link, and a late URL is only offered", async (t) => {

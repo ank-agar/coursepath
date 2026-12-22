@@ -144,7 +144,30 @@
     return title.slice(0, 200) || urls.providerLabel(provider);
   }
 
+  // Rank suggestions locally using only the visible tab title and lesson
+  // labels. A suggestion never writes a link or changes progress.
+  function suggestedLesson(topics, title) {
+    const tokens = text => fold(text).match(/[\p{L}\p{N}]+(?:\.\d+)*/gu) || [];
+    const words = new Set(tokens(title));
+    const candidates = [];
+    for (const entry of topics) {
+      if (entry.topic?.kind !== "sections") continue;
+      const [code, ...rest] = String(entry.label || "").split(" · ");
+      const terms = tokens(rest.join(" ")).filter(word => word.length >= 3 &&
+        !/^[\d.]+$/.test(word) && !["the", "and", "for", "lecture", "section"].includes(word));
+      const hits = terms.filter(term => words.has(term)).length;
+      const numbered = rest[0]?.match(/^\d+(?:\.\d+)+$/)?.[0];
+      const exact = numbered && words.has(numbered) && tokens(code).every(word => words.has(word));
+      if (exact || (hits >= 2 && hits * 2 >= terms.length)) {
+        candidates.push({ key: entry.topic_key, score: exact ? 1000 : hits + hits / terms.length });
+      }
+    }
+    candidates.sort((a, b) => b.score - a.score);
+    return candidates.length && candidates[0].score !== candidates[1]?.score ? candidates[0].key : null;
+  }
+
   return Object.freeze({
+    suggestedLesson,
     searchTopics,
     activeConversations,
     numberedConversations,

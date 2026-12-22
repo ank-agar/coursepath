@@ -21,12 +21,24 @@ function savedLibraryChats() {
   return BridgeUI.numberConversations(bridgeConversations());
 }
 
-function chatSubject(chat) {
+function chatLessonTopic(chat) {
   const topic = chat.topic || {};
-  if (topic.kind === "concept") return topic.concept;
-  const course = state.data.courses.find(item => item.id === topic.course_id);
+  if (topic.kind !== "thread") return topic;
+  const thread = state.data.threads?.find(item => item.id === topic.thread_id);
+  if (!thread) return topic;
+  return thread.course_id && thread.assigned_section_ids?.length
+    ? {kind: "sections", course_id: thread.course_id, section_ids: thread.assigned_section_ids}
+    : BridgeUI.conceptTopic(thread.paper_id, thread.title);
+}
+
+function chatSubject(chat) {
+  const topic = chatLessonTopic(chat);
+  if (topic.kind === "concept") {
+    const paper = state.data.papers.find(item => item.id === topic.paper_id);
+    return [topic.concept, paper?.title].filter(Boolean).join(" · ");
+  }
+  const {course, sections} = topicSections(topic);
   if (!course) return "";
-  const sections = course.sections.filter(section => topic.section_ids?.includes(section.id));
   return [course.code, ...sections.map(section => section.title)].join(" · ");
 }
 
@@ -46,18 +58,73 @@ function showLibrarySection(courseId, sectionId) {
   window.coursepathShowSection?.(sectionId);
 }
 
-function chatRow(chat, compact = false) {
+async function saveSectionStatus(select, courseId, sectionId, before) {
+  const after = select.value;
+  const path = `/api/courses/${encodeURIComponent(courseId)}/sections/${encodeURIComponent(sectionId)}`;
+  const save = (status, expected_status) => request(path, {
+    method: "POST", headers: JSON_HEADERS, body: JSON.stringify({status, expected_status}),
+  });
+  select.disabled = true;
+  try {
+    await save(after, before);
+    await loadState();
+    toast(`Marked ${statusLabel(after)}`, async () => {
+      try {
+        await save(before, after);
+        toast("Progress restored");
+      } catch (error) { toast(error.message); }
+      await loadState();
+    });
+  } catch (error) {
+    select.value = before;
+    toast(error.message);
+    await loadState();
+  } finally { select.disabled = false; }
+}
+
+function chatLessonLinks(chat, expanded) {
+  const topic = chatLessonTopic(chat);
+  if (topic.kind === "concept") {
+    const paper = state.data.papers.find(item => item.id === topic.paper_id);
+    if (!paper) return "";
+    const index = paper.uncovered_prerequisites?.findIndex(item =>
+      BridgeUI.topicKey(BridgeUI.conceptTopic(paper.id, item.concept)) === BridgeUI.topicKey(topic));
+    return `<button class="lesson-link" data-paper="${escapeHtml(paper.id)}" ${index >= 0 ? `data-paper-concept="${index}"` : ""}>
+      ${libraryIcon("paper")}${escapeHtml(chatSubject(chat))}</button>`;
+  }
+  const {course, sections} = topicSections(topic);
+  if (!sections.length) return "";
+  const code = escapeHtml(course.code || course.id);
+  const rows = sections.map(section => {
+    const subject = `${code} · ${escapeHtml(section.title)}`;
+    return `<div class="linked-lesson">
+      <button class="lesson-link" data-resume-map="${escapeHtml(section.id)}" data-resume-course="${escapeHtml(course.id)}"
+        aria-label="Show ${subject} in course map">${libraryIcon("course")}${subject}</button>
+      <select data-lesson-section="${escapeHtml(section.id)}" data-lesson-course="${escapeHtml(course.id)}"
+        data-before="${escapeHtml(section.status)}" aria-label="Status for ${subject}">
+        ${courseStatuses.map(status => `<option value="${status}" ${status === section.status ? "selected" : ""}>${statusLabel(status)}</option>`).join("")}
+      </select>
+    </div>`;
+  }).join("");
+  return sections.length === 1 ? rows :
+    `<details data-lessons="${escapeHtml(chat.id)}" ${expanded ? "open" : ""}><summary>${code} · ${sections.length} linked sections</summary>${rows}</details>`;
+}
+
+function chatRow(chat, compact = false, expanded = false) {
   const subject = chatSubject(chat);
   const provider = BridgeUI.providerLabel(chat.provider);
   const name = chatName(chat);
-  const detail = [provider, subject !== name ? subject : "", BridgeUI.formatWhen(chat.last_opened_at || chat.created_at)].filter(Boolean).join(" · ");
-  return `<div class="library-chat">
-    <button class="chat-destination" data-open-chat="${escapeHtml(chat.id)}" title="Open in ${provider}">
+  const lessons = compact ? "" : chatLessonLinks(chat, expanded);
+  const detail = [provider, !lessons && subject !== name ? subject : "", BridgeUI.formatWhen(chat.last_opened_at || chat.created_at)].filter(Boolean).join(" · ");
+  const destination = `<button class="chat-destination" data-open-chat="${escapeHtml(chat.id)}" title="Open in ${provider}">
       ${libraryIcon("chats")}<span><strong>${escapeHtml(name)}</strong><small>${escapeHtml(detail)}</small>
       ${chat.purpose ? `<span class="library-note">${escapeHtml(chat.purpose)}</span>` : ""}</span>${libraryIcon("open")}
-    </button>
-    ${compact ? "" : `<button class="button small" data-edit-chat="${escapeHtml(chat.id)}">Edit</button>
-    <button class="button small" data-archive-chat="${escapeHtml(chat.id)}">${chat.archived ? "Restore" : "Archive"}</button>`}
+    </button>`;
+  if (compact) return `<div class="library-chat">${destination}</div>`;
+  return `<div class="library-chat">
+    <div class="library-chat-content">${destination}${lessons && `<div class="chat-lessons">${lessons}</div>`}</div>
+    <button class="button small" data-edit-chat="${escapeHtml(chat.id)}">Edit</button>
+    <button class="button small" data-archive-chat="${escapeHtml(chat.id)}">${chat.archived ? "Restore" : "Archive"}</button>
   </div>`;
 }
 
@@ -80,6 +147,7 @@ function renderContinue() {
 
 const chatFilters = {query: "", provider: "", archived: false};
 function renderChatLibrary() {
+  const expanded = new Set([...main.querySelectorAll("details[data-lessons][open]")].map(item => item.dataset.lessons));
   main.innerHTML = `<section class="chat-library">
     <div class="page-heading"><h1>Saved chats</h1>
       <button class="button primary" id="linkChat" ${state.data.courses.length ? "" : "disabled"}>Link chat</button>
@@ -104,8 +172,13 @@ function renderChatLibrary() {
     const empty = !state.data.courses.length ? "Import a course to start linking study chats." :
       !chats.length ? "Link a ChatGPT or Claude conversation to a section, or send a lesson with the browser extension to save it here." :
       chatFilters.archived && !chats.some(chat => chat.archived) ? "No archived chats." : "No chats match these filters.";
-    el("libraryChats").innerHTML = matches.length ? matches.map(chat => chatRow(chat)).join("") : `<p class="library-empty">${empty}</p>`;
+    el("libraryChats").innerHTML = matches.length ? matches.map(chat => chatRow(chat, false, expanded.has(chat.id))).join("") : `<p class="library-empty">${empty}</p>`;
   }
+  el("libraryChats").onchange = event => {
+    const select = event.target;
+    const {lessonCourse, lessonSection, before} = select.dataset;
+    if (lessonSection) return saveSectionStatus(select, lessonCourse, lessonSection, before);
+  };
   main.querySelector(".library-filters").oninput = filter;
   filter();
 }
@@ -282,7 +355,17 @@ function bindLibrary() {
     const data = button.dataset;
     if (data.view) navigate(data.view);
     if (data.course) navigate("course", data.course);
-    if (data.paper) navigate("paper", data.paper);
+    if (data.paper) {
+      navigate("paper", data.paper);
+      if (data.paperConcept !== undefined) {
+        const card = main.querySelector(`[data-study-topic="${data.paperConcept}"]`)?.closest(".uncovered-study-card");
+        if (card) {
+          card.tabIndex = -1;
+          card.focus({preventScroll: true});
+          card.scrollIntoView({block: "center"});
+        }
+      }
+    }
     if (data.pin) {
       if (pinnedCourses.has(data.pin)) pinnedCourses.delete(data.pin);
       else pinnedCourses.add(data.pin);

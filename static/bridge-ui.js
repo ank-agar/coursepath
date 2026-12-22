@@ -28,7 +28,7 @@
     attachHelp:
       "Paste the conversation's own address, such as https://chatgpt.com/c/… or https://claude.ai/chat/…. " +
       "Public share links are not accepted. A chat started on your phone syncs to your account, so you can open it " +
-      "on this Mac and copy the address bar, or use Save current chat in the extension.",
+      "on this Mac and copy the address bar, or open Coursepath Bridge in the browser toolbar and choose Link beside the lesson.",
     pairedNote:
       "Opens a new chat tab in your browser, which the extension picks up to attach the lesson PDF and fill in this " +
       "teaching style. Attaching uploads the PDF to the provider before you press Send. Coursepath never presses " +
@@ -275,9 +275,8 @@
     const attached = hasPdf
       ? "attaches the lesson PDF (this uploads it to the provider) and fills in the prompt"
       : "fills in the prompt";
-    return `Sent to Coursepath Bridge. A new ${label} tab opens in your browser, and the extension ${attached}. ` +
-      `Coursepath never presses Send: review it there and send it yourself. Progress changes only after you send ` +
-      `and the extension links the new conversation. If nothing appears within about 10 seconds, open the extension panel.`;
+    return `The extension ${attached} in ${label}. Coursepath never presses Send. ` +
+      `Progress changes only after you send and the chat is linked. Missing a link? Open Coursepath Bridge in the chat and choose Link.`;
   }
 
   function pairingSummary(status) {
