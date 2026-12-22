@@ -89,3 +89,13 @@ test("network previews a unique section without mistaking its neighbors for matc
   assert.equal(uniqueMatch(links, "sample mean", ""), null);
   assert.equal(uniqueMatch(links, "", ""), null);
 });
+
+test("dimmed sections preview their own links without changing the current filter", () => {
+  const { previewLinks } = require("../static/network.js");
+  const { first, links } = index(fixture(kinds));
+  const matches = new Set([links[0]]);
+  assert.deepEqual(previewLinks(first, matches), [links[0]]);
+  assert.deepEqual(previewLinks(links[1].to, matches), [links[1]]);
+  assert.deepEqual(previewLinks(first, new Set()), links);
+  assert.deepEqual([...matches], [links[0]]);
+});

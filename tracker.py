@@ -66,7 +66,7 @@ STATUS_LABELS = {
     "mastered": "Done",
 }
 # Must equal CFBundleVersion in macos/Info.plist; bump both together when packaging.
-RUNTIME_VERSION = 46
+RUNTIME_VERSION = 47
 
 TEACHING_FEATURES = {
     "lesson_roadmap": "At the beginning of each lesson, make a roadmap/list of topics you will teach and in which order.",

@@ -89,7 +89,7 @@
 .net-stage.zoomed .net-graph:active { cursor: grabbing; }
 .net-links line { stroke: var(--faint); stroke-width: 1.4px; opacity: .65; }
 .net-graph.inspecting line, .net-graph .net-links line.muted { opacity: .14; }
-.net-graph line.lit { stroke: var(--edge); stroke-width: 2.3px; opacity: 1; }
+.net-graph .net-links line.lit { stroke: var(--edge); stroke-width: 2.3px; opacity: 1; }
 .net-graph line.lit.helpful { stroke-dasharray: 5 4; }
 .net-graph [data-dot] { cursor: pointer; outline: none; }
 .net-hit { fill: transparent; }
@@ -98,7 +98,7 @@
 .net-dot.covered { --dot: var(--status-done); }
 .net-dot.mastered { --dot: var(--status-mastered); }
 .net-graph.inspecting [data-dot]:not(.nearby) { opacity: .28; }
-.net-graph [data-dot].muted { opacity: .12; pointer-events: none; }
+.net-graph [data-dot].muted:not(.nearby) { opacity: .12; }
 .net-graph .selected .net-hit { fill: var(--text); fill-opacity: .1; stroke: var(--text); stroke-opacity: .35; stroke-width: 1.5; }
 .net-tip {
   position: absolute; pointer-events: none; z-index: 2; width: min(294px, calc(100% - 16px));
@@ -119,4 +119,4 @@
 .net-footer { justify-content: space-between; color: var(--muted); font-size: max(.8em,12px); padding: 8px 2px 0; }
 .net-footer div span { gap: 6px; }
 .net-footer i { width: 9px; height: 9px; border-radius: 50%; }
-.net-none { position: absolute; inset: 0; margin: auto; width: fit-content; height: fit-content; padding: 12px; background: var(--surface); border-radius: 10px; }
+.net-none button { background: none; border: 0; color: var(--blue); cursor: pointer; padding: 0; }

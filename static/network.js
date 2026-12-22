@@ -87,6 +87,11 @@ const CourseNetwork = (() => {
     return link.from === node ? "Prerequisite for" : "Requires";
   }
 
+  function previewLinks(node, matches) {
+    const filtered = node.links.filter(link => matches.has(link));
+    return filtered.length ? filtered : node.links;
+  }
+
   function mount(root, model, camera, open) {
     const nodes = model.mapped, links = model.links;
     const ids = new Map(nodes.map((n, i) => [n, i]));
@@ -100,10 +105,10 @@ const CourseNetwork = (() => {
           <circle class="net-hit" r="12"/><circle class="net-dot ${escapeHtml(n.section.status)}"/></g>`).join("")}</g>
       </svg>
       <div class="net-tip" hidden></div>
-      <div class="net-none" hidden>No matching connections. <button data-reset>Clear filters</button></div>
     </div>
     <div class="net-footer"><div>${statuses.map(s => `<span><i class="net-dot ${s}"></i>${statusLabel(s)}</span>`).join("")}</div>
     <span class="net-count" role="status"></span>
+    <span class="net-none" hidden>No matches. <button data-reset>Clear filters</button></span>
       <div class="net-controls"><button data-zoom="out" aria-label="Zoom out" title="Zoom out">−</button><button data-zoom="in" aria-label="Zoom in" title="Zoom in">+</button><button data-zoom="fit" title="Fit all sections">Fit</button></div></div>`;
     const stage = root.querySelector(".net-stage"), svg = stage.querySelector("svg");
     const tip = stage.querySelector(".net-tip");
@@ -140,7 +145,8 @@ const CourseNetwork = (() => {
       if (index === active) return;
       active = index;
       const n = nodes[index];
-      const related = n ? n.links.filter(l => matches.has(l)) : [];
+      // Filters dim unrelated sections. Hovering one temporarily reveals its own links.
+      const related = n ? previewLinks(n, matches) : [];
       const nearby = new Set(related.flatMap(l => [l.from, l.to]));
       svg.classList.toggle("inspecting", !!n);
       dots.forEach((dot, i) => {
@@ -186,11 +192,11 @@ const CourseNetwork = (() => {
       const first = preferred ? ids.get(preferred) : nodes.findIndex(n => allowed.has(n));
       dots.forEach((dot, i) => {
         dot.classList.toggle("muted", !allowed.has(nodes[i]));
-        dot.setAttribute("tabindex", i === first ? "0" : "-1");
-        dot.setAttribute("aria-hidden", String(!allowed.has(nodes[i])));
+        dot.setAttribute("tabindex", i === Math.max(first, 0) ? "0" : "-1");
       });
       root.querySelector(".net-count").textContent = results.length === links.length
         ? "Hover to preview · Click to explore" : `${allowed.size} sections · ${matches.size} links`;
+      root.querySelector(".net-count").hidden = matches.size === 0;
       root.querySelector(".net-none").hidden = matches.size > 0;
       if (preferred && screen) {
         if (screen[first].x < 12 || screen[first].x > width-12 || screen[first].y < 12 || screen[first].y > height-12)
@@ -260,7 +266,6 @@ const CourseNetwork = (() => {
       e.preventDefault();
       let next = i, best = Infinity;
       for (let j = 0; j < nodes.length; j++) {
-        if (!allowed.has(nodes[j])) continue;
         const dx = screen[j].x-screen[i].x, dy = screen[j].y-screen[i].y;
         const forward = dx*dir[0] + dy*dir[1];
         const score = (dx*dx + dy*dy)/forward;
@@ -289,6 +294,6 @@ const CourseNetwork = (() => {
     resize();
     return {filter, disconnect: () => { clearTimeout(timer); observer.disconnect(); }};
   }
-  return {layout, describe, mount};
+  return {layout, describe, previewLinks, mount};
 })();
 if (typeof module === "object") module.exports = CourseNetwork;
